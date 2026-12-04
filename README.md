@@ -16,7 +16,7 @@ Then open http://localhost:5173
 - `BINANCE_API_KEY` / `BINANCE_API_SECRET` — Binance key with **"Enable Reading" only** (no trading/withdrawal), IP-restricted.
 - `BYBIT_API_KEY` / `BYBIT_API_SECRET` — Bybit **read-only** key (wallet history), IP-restricted.
 - `CRYPTOMUS_MERCHANT_ID` / `CRYPTOMUS_PAYMENT_API_KEY` (or `CRYPTOMUS_API_KEY`) — Cryptomus merchant ID and Payment API key.
-- `EPS_USERNAME` / `EPS_PASSWORD` / `EPS_HASH_KEY` / `EPS_MERCHANT_ID` / `EPS_STORE_ID` — EPS payment gateway (from EPS's credentials file). Add `EPS_API_BASE=https://sandboxpgapi.eps.com.bd` to test with the sandbox credentials; remove it for live.
+- `EPS_USERNAME` / `EPS_PASSWORD` / `EPS_HASH_KEY` / `EPS_MERCHANT_ID` / `EPS_STORE_ID` — EPS payment gateway (from EPS's credentials file). `EPS_ENV=sandbox` uses the EPS sandbox (test credentials); `live` or empty = real payments. The server log says which one is used at startup.
 - `PORT` — default 5173
 
 ## Currency & payments

@@ -153,8 +153,10 @@ function cryptomusWebhookValid(data) {
 // EPS has no webhook: it sends the customer back to /api/eps/return, where we ask EPS for the status
 // (CheckMerchantTransactionStatus). Unpaid orders are also re-checked every minute by sweepUnpaid.
 // Env: EPS_USERNAME, EPS_PASSWORD, EPS_HASH_KEY, EPS_MERCHANT_ID, EPS_STORE_ID,
-//      EPS_API_BASE (default live; sandbox: https://sandboxpgapi.eps.com.bd)
-const EPS_BASE = (process.env.EPS_API_BASE || "https://pgapi.eps.com.bd").replace(/\/$/, "");
+//      EPS_ENV = "sandbox" (or "test" / "dev") for the EPS sandbox, anything else / empty = live;
+//      EPS_API_BASE overrides the address completely
+const EPS_SANDBOX = /^(sandbox|test|testing|dev|demo)$/i.test(String(process.env.EPS_ENV || "").trim());
+const EPS_BASE = (process.env.EPS_API_BASE || (EPS_SANDBOX ? "https://sandboxpgapi.eps.com.bd" : "https://pgapi.eps.com.bd")).replace(/\/$/, "");
 const epsReady = () => ["EPS_USERNAME", "EPS_PASSWORD", "EPS_HASH_KEY", "EPS_MERCHANT_ID", "EPS_STORE_ID"].every((k) => process.env[k]);
 // x-hash: base64(HMAC-SHA512(key = UTF-8 hash key, data))
 const epsHash = (data) => crypto.createHmac("sha512", Buffer.from(process.env.EPS_HASH_KEY || "", "utf8")).update(String(data), "utf8").digest("base64");
@@ -2326,6 +2328,7 @@ backfillUserCodes();
 server.listen(port, () => {
   console.log(`PixelSub running at http://localhost:${port}`);
   console.log(`Data folder: ${storeDir}`);
+  console.log(epsReady() ? `EPS: ${EPS_SANDBOX && !process.env.EPS_API_BASE ? "SANDBOX" : "live"} (${EPS_BASE})` : "EPS: not configured (EPS_USERNAME / EPS_PASSWORD / EPS_HASH_KEY / EPS_MERCHANT_ID / EPS_STORE_ID)");
   if (dataAtRisk) console.error("WARNING: running on Railway WITHOUT a Volume - all orders, stock and product edits are lost on every deploy. Add a Volume and set DATA_DIR to its mount path.");
   if (ADMIN_KEY === "change-me") console.log('Admin key is the default "change-me" - set ADMIN_KEY before going live.');
 });
