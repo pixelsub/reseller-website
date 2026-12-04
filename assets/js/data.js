@@ -27,13 +27,16 @@ const SITE = {
   payments: ["Binance Pay", "Bybit", "Cryptomus"],
   topupMin: 1,                      // reseller "Add balance" limits ($)
   topupMax: 1000,
+  bdtRate: 127,                     // taka per $1 for EPS ($1 = ৳127; change it any time in admin Settings)
   // Payment methods. Prices are in USD and paid 1:1 in USDT.
-  //   provider "binance" / "bybit": customer sends USDT to the ID below, then enters the transfer ID -> checked via API
+  //   provider "binance" / "bybit": customer sends an exact USDT amount (unique per order) to the ID below -> matched by amount via API
   //   provider "cryptomus": customer is sent to a Cryptomus invoice page and can pay with any crypto -> confirmed by webhook
+  //   provider "eps": customer is sent to the EPS page and pays in taka (bKash, Nagad, Rocket, cards) -> checked with EPS
   paymentInfo: {
     "Binance Pay": { label: "Binance Pay ID", value: "1067913841", provider: "binance" },
     "Bybit":       { label: "Bybit UID", value: "516771587", provider: "bybit" },
     "Cryptomus":   { provider: "cryptomus", redirect: true },
+    "EPS":         { provider: "eps", redirect: true },
   },
 };
 

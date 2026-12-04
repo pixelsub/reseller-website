@@ -60,12 +60,63 @@ const Cart = {
 };
 
 /* Per-provider wording for the payment form */
+// byAmount: no transaction ID — each payment gets its own exact USDT amount and is matched by it automatically
 const PROVIDER_TEXT = {
-  binance: { name: "Binance", idLabel: "Binance Order ID", idPh: "e.g. 312345678901234567", noSender: true,
-             how: "Open Binance → Pay → Send, enter the Pay ID and the exact USDT amount. Then paste the Order ID below — it's checked automatically." },
-  bybit:   { name: "Bybit", idLabel: "Bybit Transfer ID", idPh: "Transaction ID from Bybit", fromLabel: "Your Bybit UID / email", fromPh: "UID you sent from",
-             how: "Open Bybit → Assets → Transfer → Send to Bybit user (UID), coin USDT, exact amount. Then paste the transfer ID below — it's checked automatically." },
+  binance: { name: "Binance", byAmount: true, send: "Open Binance → Pay → Send, enter the Pay ID and the exact USDT amount." },
+  bybit:   { name: "Bybit", byAmount: true, send: "Open Bybit → Assets → Transfer → Send to Bybit user (UID), coin USDT, the exact amount." },
 };
+// Warning popup before an exact-amount payment (Binance / Bybit). The customer must tick the box to continue.
+// Shown once per order / top-up (remembered in localStorage). Resolves when closed.
+function exactAmountNotice(id, method, amountUsdt) {
+  const key = "px_exact_ok_" + id;
+  try { if (localStorage.getItem(key)) return Promise.resolve(); } catch { /* storage blocked: just show it */ }
+  const amt = Number(amountUsdt).toFixed(2);
+  return new Promise((resolve) => {
+    const wrap = document.createElement("div");
+    wrap.className = "xn-backdrop";
+    wrap.innerHTML = `
+      <div class="xn" role="dialog" aria-modal="true" aria-labelledby="xn-title">
+        <div class="xn-head"><span class="xn-ico">⚠️</span><h3 id="xn-title">Read this before you pay</h3></div>
+        <div class="xn-amt"><small>Amount to send with ${esc(method)}</small><b>${esc(amt)} USDT</b></div>
+        <ul class="xn-list">
+          <li class="ok">Send <b>exactly ${esc(amt)} USDT</b> — every digit must match.</li>
+          <li class="no"><b>A different amount (less, more or rounded) can't be matched</b>, so your payment won't be confirmed automatically and the order won't be delivered.</li>
+          <li class="no">Don't send it in two parts, and don't reuse an old payment.</li>
+          <li class="ok">No transaction ID needed — it's confirmed automatically about a minute after it arrives.</li>
+        </ul>
+        <label class="xn-chk"><input type="checkbox"> I have read this and will send exactly ${esc(amt)} USDT</label>
+        <button type="button" class="btn btn-primary btn-block xn-go" disabled>I understand, continue to payment</button>
+        <button type="button" class="xn-close">Close</button>
+      </div>`;
+    document.body.appendChild(wrap);
+    document.body.classList.add("xn-open");
+    const chk = $("input", wrap), go = $(".xn-go", wrap);
+    const close = (ok) => {
+      if (ok) try { localStorage.setItem(key, "1"); } catch { /* ignore */ }
+      wrap.remove(); document.body.classList.remove("xn-open");
+      document.removeEventListener("keydown", onKey);
+      resolve();
+    };
+    const onKey = (e) => { if (e.key === "Escape") close(false); };
+    document.addEventListener("keydown", onKey);
+    chk.addEventListener("change", () => (go.disabled = !chk.checked));
+    go.addEventListener("click", () => close(true));
+    $(".xn-close", wrap).addEventListener("click", () => close(false));
+    chk.focus();
+  });
+}
+
+// "Send exactly X USDT to <Pay ID>" box for an order / top-up that waits for a by-amount payment
+function exactPayBox(method, amountUsdt) {
+  const info = (SITE.paymentInfo || {})[method] || {}, t = PROVIDER_TEXT[info.provider] || {};
+  const amt = Number(amountUsdt).toFixed(2);
+  return `<div class="pay-box exact-pay">
+      <div class="pay-title">Send <b>exactly ${esc(amt)} USDT</b> with ${esc(method)}</div>
+      ${info.value ? copyRow(info.label, info.value, info.value) : ""}
+      ${copyRow("Exact amount", amt + " USDT", amt)}
+      <div class="muted small">${t.send || ""} Send this exact amount — not more, not less. No transaction ID needed: it's confirmed automatically about a minute after it arrives.</div>
+    </div>`;
+}
 
 const copyRow = (label, shown, value) => `
   <button type="button" class="copy-row" data-copy="${esc(value)}" title="Tap to copy">
@@ -90,11 +141,32 @@ async function copyText(text, el) {
 
 /* Payment fields shared by checkout and "Add balance".
    allowBalance adds "Balance" as the first option (any logged-in account paying from its wallet). */
+// Big tap-to-choose buttons; the hidden <select name="pay"> keeps the chosen method for the form
+const PAY_LOOK = {
+  binance:   { img: "assets/img/binance.png", sub: "USDT · Binance Pay ID" },
+  bybit:     { img: "assets/img/bybit.png", sub: "USDT · Bybit UID" },
+  cryptomus: { img: "assets/img/cryptomus.png", sub: "USDT, BTC, ETH + 100 coins" },
+  eps:       { badge: "৳", sub: "bKash · Nagad · Rocket · Card" },
+};
+function payTile(value, name) {
+  const look = value === "Balance" ? { icon: true, sub: "" } : PAY_LOOK[((SITE.paymentInfo || {})[value] || {}).provider] || { badge: esc(name.charAt(0)), sub: "" };
+  const logo = look.img ? `<img src="${look.img}" alt="" width="32" height="32">`
+    : look.icon ? ICON.wallet : `<span class="pay-badge ${look.badge === "৳" ? "bdt" : ""}">${look.badge}</span>`;
+  return `<button type="button" class="pay-opt" data-pm="${esc(value)}" aria-pressed="false">
+      <span class="pay-logo">${logo}</span>
+      <span class="pay-txt"><b>${esc(name)}</b><small data-pmsub>${look.sub}</small></span>
+      <span class="pay-amt" data-pmamt></span>
+    </button>`;
+}
 function payFields(allowBalance) {
-  const opts = (allowBalance ? [`<option value="Balance">My balance (${money(USER.balance)} available)</option>`] : [])
-    .concat(SITE.payments.map((p) => `<option>${esc(p)}</option>`));
+  // "My balance" only when the account actually has money in it
+  const list = (allowBalance && Number(USER && USER.balance) > 0 ? [["Balance", "My balance"]] : []).concat(SITE.payments.map((p) => [p, p]));
   return `
-    <label>Payment method<select name="pay">${opts.join("")}</select></label>
+    <div class="pay-pick">
+      <span class="pay-pick-label">Payment method</span>
+      <select name="pay" hidden>${list.map(([v, n]) => `<option value="${esc(v)}">${esc(n)}</option>`).join("")}</select>
+      <div class="pay-opts" role="group" aria-label="Payment method">${list.map(([v, n]) => payTile(v, n)).join("")}</div>
+    </div>
     <div class="pay-box"></div>
     <label class="ext-field f-sender">Sender number<input name="sender" maxlength="40" placeholder="Number you paid from"></label>
     <label class="ext-field">Transaction ID<input name="trx" required maxlength="60" placeholder="e.g. 8N7A6B5C4D"></label>
@@ -135,7 +207,20 @@ function bindPayForm(form, getAmount, onChange) {
     const m = form.pay.value, total = getAmount();
     const bal = m === "Balance";
     const info = (SITE.paymentInfo || {})[m] || {};
-    const noTrx = bal || info.redirect;
+    // Tiles: highlight the chosen one; show the amount on each (taka for EPS, balance left for "My balance")
+    $$(".pay-opt", form).forEach((t) => {
+      const v = t.dataset.pm, on = v === m, pi = (SITE.paymentInfo || {})[v] || {};
+      t.classList.toggle("on", on);
+      t.setAttribute("aria-pressed", on);
+      const amt = $("[data-pmamt]", t), rate = Number(SITE.bdtRate) || 0;
+      if (v === "Balance") {
+        $("[data-pmsub]", t).textContent = `${money(USER.balance)} available`;
+        amt.textContent = "";
+      } else if (pi.provider === "eps") amt.textContent = total > 0 && rate ? `৳${fmt2(Math.ceil(total * rate * 100) / 100)}` : "";
+      else amt.textContent = total > 0 ? money(total) : "";
+    });
+    const byAmount = !!(PROVIDER_TEXT[info.provider] || {}).byAmount;
+    const noTrx = bal || info.redirect || byAmount;
     const noSender = !noTrx && !!(PROVIDER_TEXT[info.provider] || {}).noSender;
     $$(".ext-field", form).forEach((l) => (l.hidden = noTrx));
     $(".f-sender", form).hidden = noTrx || noSender;
@@ -148,6 +233,27 @@ function bindPayForm(form, getAmount, onChange) {
         <div class="small ${short ? "bal-short" : "muted"}">${short
           ? `Not enough balance — you need ${money(total - USER.balance)} more. <a href="account.html#add">Add balance</a>`
           : `${money(total)} will be deducted. Your payment is confirmed instantly.`}</div>`;
+    } else if (info.redirect && info.provider === "eps") {
+      const rate = Number(SITE.bdtRate) || 0, bdt = Math.ceil(total * rate * 100) / 100;
+      box.innerHTML = `<div class="pay-title">Pay with <b>${esc(m)}</b></div>
+        ${total > 0 && rate ? `<div class="copy-row static"><span><small>Amount in taka</small><b>৳${fmt2(bdt)}</b></span></div>
+          <div class="muted small">${money(total)} × ৳${fmt2(rate)} per $1</div>` : ""}
+        <div class="muted small">You'll be taken to the secure EPS page to pay with bKash, Nagad, Rocket, Upay, a card or internet banking. Your payment is confirmed automatically.</div>`;
+    } else if (byAmount) {
+      const usdt = total > 0 ? total.toFixed(2) : "";
+      // The Pay ID / UID is shown on the next (payment) page, together with this amount
+      box.innerHTML = `<div class="pay-title">Pay with <b>${esc(m)}</b> · USDT</div>
+        ${usdt ? `<div class="exact-amt">${copyRow("Amount to send (exact)", usdt + " USDT", usdt)}</div>` : ""}
+        <div class="muted small"><b>No transaction ID needed.</b> On the next page you get our ${esc(info.label || "payment ID")}. Send exactly this amount — not more, not less — and it's confirmed automatically.</div>`;
+      // Ask the server which exact amount this payment gets (a cent more if someone else is paying the same price right now)
+      if (total > 0) {
+        const ask = (box.dataset.quote = `${m}|${total}`);
+        fetch(`/api/pay/quote?pay=${encodeURIComponent(m)}&amount=${encodeURIComponent(total)}`).then((r) => (r.ok ? r.json() : null)).then((d) => {
+          if (!d || box.dataset.quote !== ask) return; // the method or amount changed meanwhile
+          const a = Number(d.amountUsdt).toFixed(2), row = $(".exact-amt", box);
+          if (row && a !== usdt) row.innerHTML = copyRow("Amount to send (exact)", a + " USDT", a);
+        }).catch(() => {});
+      }
     } else if (info.redirect) {
       box.innerHTML = `<div class="pay-title">Pay with <b>${esc(m)}</b></div>
         ${total > 0 ? `<div class="copy-row static"><span><small>Amount</small><b>${money(total)}</b></span></div>` : ""}
@@ -170,6 +276,11 @@ function bindPayForm(form, getAmount, onChange) {
     if (onChange) onChange(m);
   };
   form.pay.addEventListener("change", show);
+  $$(".pay-opt", form).forEach((t) => t.addEventListener("click", () => {
+    if (form.pay.value === t.dataset.pm) return;
+    form.pay.value = t.dataset.pm;
+    form.pay.dispatchEvent(new Event("change"));
+  }));
   box.addEventListener("click", (e) => {
     const b = e.target.closest("[data-copy]");
     if (b) copyText(b.dataset.copy, b);
@@ -776,7 +887,7 @@ function initCart() {
       const short = m === "Balance" && USER.balance < subtotal;
       btn.disabled = short;
       btn.textContent = m === "Balance" ? `Pay ${money(subtotal)} from balance`
-        : ((SITE.paymentInfo || {})[m] || {}).redirect ? `Continue to ${m} · ${money(subtotal)}`
+        : ((SITE.paymentInfo || {})[m] || {}).redirect || (PROVIDER_TEXT[((SITE.paymentInfo || {})[m] || {}).provider] || {}).byAmount ? `Continue to ${m} · ${money(subtotal)}`
         : `Place order · ${money(subtotal)}`;
     });
 
@@ -900,6 +1011,7 @@ async function initOrder() {
     const o = await r.json();
     if (token) MyOrders.add(o.id, token);
     $(".page-title").textContent = "Order " + o.id;
+    const redirectPay = o.payment.provider === "cryptomus" || o.payment.provider === "eps"; // paid on an outside page
     root.innerHTML = `
       <div class="cart-grid">
         <div class="order-main">
@@ -909,14 +1021,18 @@ async function initOrder() {
               <span class="status ${o.waitingAdmin ? "s-pending" : "s-" + o.status}">${statusText(o)}</span>
             </div>
             <p class="muted small">Placed ${fmtDate(o.createdAt)} · Share this order ID with support if you need help.</p>
-            ${o.status === "pending" && o.payment.provider === "cryptomus" ? `
-              <p>Waiting for your payment of <b>${money(o.total)}</b> on Cryptomus.</p>
+            ${o.status === "pending" && redirectPay ? `
+              <p>Waiting for your payment of <b>${o.payment.eps ? "৳" + fmt2(o.payment.eps.amountBdt) + " (" + money(o.total) + ")" : money(o.total)}</b> on ${esc(o.payment.method)}.</p>
               <p class="verify-note">${esc(o.payment.verifyNote || "")}</p>
               <div class="hero-actions">
-                ${o.payment.payUrl ? `<a class="btn btn-primary" href="${esc(o.payment.payUrl)}">Pay now on Cryptomus</a>` : ""}
+                ${o.payment.payUrl ? `<a class="btn btn-primary" href="${esc(o.payment.payUrl)}">Pay now on ${esc(o.payment.method)}</a>` : ""}
                 <button class="btn btn-outline" id="verify-btn">I've paid — check now</button>
               </div>` : ""}
-            ${o.status === "pending" && o.payment.auto && o.payment.provider !== "cryptomus" ? `
+            ${o.status === "pending" && o.payment.matchByAmount ? `
+              ${exactPayBox(o.payment.method, o.payment.amountUsdt)}
+              <p class="verify-note small">${esc(o.payment.verifyNote || "")}</p>
+              <button class="btn btn-outline" id="verify-btn">I've paid — check now</button>` : ""}
+            ${o.status === "pending" && o.payment.auto && !redirectPay && !o.payment.matchByAmount ? `
               <p>We couldn't confirm your ${esc(o.payment.method)} payment yet.</p>
               <p class="verify-note">${esc(o.payment.verifyNote || "")}</p>
               <p class="muted small">Make sure you sent <b>${esc(o.payment.amountUsdt)} USDT</b> and entered the correct transaction ID (<b>${esc(o.payment.trx)}</b>).</p>
@@ -944,7 +1060,7 @@ async function initOrder() {
           <h3>Details</h3>
           <div class="sum-row"><span>Account</span><span>${o.customer.username ? (o.customer.reseller ? "Reseller · " : "Buyer · ") + esc(o.customer.username) : "Guest"}</span></div>
           <div class="sum-row"><span>Payment</span><span>${esc(o.payment.method)}</span></div>
-          ${o.payment.auto ? `<div class="sum-row"><span>Amount</span><span>${esc(o.payment.amountUsdt)} USDT</span></div>` : ""}
+          ${o.payment.eps ? `<div class="sum-row"><span>Amount</span><span>৳${esc(fmt2(o.payment.eps.amountBdt))}</span></div>` : o.payment.auto ? `<div class="sum-row"><span>Amount</span><span>${esc(Number(o.payment.amountUsdt).toFixed(2))} USDT</span></div>` : ""}
           ${o.payment.sender ? `<div class="sum-row"><span>Sender</span><span>${esc(o.payment.sender)}</span></div>` : ""}
           ${o.payment.trx ? `<div class="sum-row"><span>Transaction ID</span><span>${esc(o.payment.trx)}</span></div>` : ""}
           ${o.payment.proof ? `<div class="sum-row"><span>Screenshot</span><span>Uploaded</span></div>` : ""}
@@ -971,8 +1087,19 @@ async function initOrder() {
       const d = await r.json().catch(() => ({}));
       if (r.ok && d.payment && d.payment.verified) return location.reload();
       $(".verify-note").textContent = (r.ok ? d.payment && d.payment.verifyNote : d.error) || "Not found yet.";
-      vb.disabled = false; vb.textContent = o.payment.provider === "cryptomus" ? "I've paid — check now" : "Check payment again";
+      vb.disabled = false; vb.textContent = redirectPay || o.payment.matchByAmount ? "I've paid — check now" : "Check payment again";
     });
+    // Waiting for an exact-amount payment: warn first, then look for it every 20 s while the page is open
+    if (vb && o.payment.matchByAmount) {
+      exactAmountNotice(o.id, o.payment.method, o.payment.amountUsdt);
+      const poll = setInterval(async () => {
+        if (document.hidden) return;
+        const r = await fetch(`/api/orders/${encodeURIComponent(o.id)}/verify?t=${encodeURIComponent(token)}`, { method: "POST" });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.payment && d.payment.verified) { clearInterval(poll); location.reload(); }
+        else if (r.ok && d.status && d.status !== "pending") { clearInterval(poll); location.reload(); }
+      }, 20_000);
+    }
     const cb = $("#cancel-btn");
     if (cb) cb.addEventListener("click", async () => {
       if (!confirm("Cancel this order? Only do this if you have not paid.")) return;
@@ -994,7 +1121,7 @@ async function initOrder() {
       const timer = setInterval(tick, 1000);
       tick();
     }
-    // Coming back from the Cryptomus page: check once automatically
+    // Coming back from the Cryptomus page: check once automatically (EPS is checked by the server on the way back)
     if (vb && o.payment.provider === "cryptomus" && document.referrer && !document.referrer.startsWith(location.origin)) vb.click();
   } catch {
     root.innerHTML = `<div class="empty card"><h2>Order not found</h2><p class="muted">Check the link, or open it from “My Orders” on the browser you ordered from.</p></div>`;
@@ -1669,8 +1796,9 @@ const walletTxRow = (x) => {
 const walletTopupRows = (list) => list.map((t) => `
   <div class="cart-line topup-line">
     <div class="cl-info"><b>${money(t.amount)} via ${esc(t.payment.method)}</b>
-      <span class="muted small">${fmtDate(t.createdAt)}${t.payment.trx && t.payment.provider !== "cryptomus" ? ` · ID ${esc(t.payment.trx)}` : ""}</span>
-      ${t.status === "pending" && t.payment.verifyNote ? `<span class="small verify-inline">${esc(t.payment.verifyNote)}</span>` : ""}
+      <span class="muted small">${fmtDate(t.createdAt)}${t.payment.trx && t.payment.provider !== "cryptomus" && t.payment.provider !== "eps" ? ` · ID ${esc(t.payment.trx)}` : ""}</span>
+      ${t.status === "pending" && t.payment.verifyNote && !t.payment.matchByAmount ? `<span class="small verify-inline">${esc(t.payment.verifyNote)}</span>` : ""}
+      ${t.status === "pending" && t.payment.matchByAmount ? exactPayBox(t.payment.method, t.payment.amountUsdt) : ""}
       ${t.status === "rejected" && t.note ? `<span class="small bal-short">${esc(t.note)}</span>` : ""}
     </div>
     <span class="status ${t.status === "completed" ? "s-delivered" : t.status === "rejected" ? "s-cancelled" : "s-pending"}">${TOPUP_LABEL[t.status]}</span>
@@ -1724,9 +1852,26 @@ function bindTopupView(refresh) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) { err.textContent = d.error || "Could not submit."; err.hidden = false; btn.disabled = false; btn.textContent = "Submit"; return; }
     if (d.payment && d.payment.payUrl && d.status === "pending") { location.href = d.payment.payUrl; return; }
-    toast(d.status === "completed" ? `${money(d.amount)} added to your balance` : "Request submitted — we'll add it after checking");
+    toast(d.status === "completed" ? `${money(d.amount)} added to your balance`
+      : d.payment && d.payment.matchByAmount ? `Now send exactly ${Number(d.payment.amountUsdt).toFixed(2)} USDT — it's added automatically`
+      : "Request submitted — we'll add it after checking");
     await refresh();
+    if (d.status === "pending" && d.payment && d.payment.matchByAmount) exactAmountNotice(d.id, d.payment.method, d.payment.amountUsdt);
   });
+  // Copy buttons inside the "send exactly" boxes of pending requests
+  $$(".exact-pay [data-copy]").forEach((c) => c.addEventListener("click", () => copyText(c.dataset.copy, c)));
+  // A request waiting for an exact-amount payment: look for it every 20 s while this page is open
+  const waiting = $$("[data-recheck]").map((b) => b.dataset.recheck);
+  if (waiting.length && !window.__topupPoll) {
+    window.__topupPoll = setInterval(async () => {
+      if (document.hidden || !$("#topup-form")) return;
+      for (const id of $$("[data-recheck]").map((b) => b.dataset.recheck)) {
+        const r = await fetch(`/api/wallet/topup/${encodeURIComponent(id)}/verify`, { method: "POST" });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.status === "completed") { toast(`${money(d.amount)} added to your balance`); clearInterval(window.__topupPoll); window.__topupPoll = null; return refresh(); }
+      }
+    }, 20_000);
+  }
   $$("[data-recheck]").forEach((b) => b.addEventListener("click", async () => {
     b.disabled = true; b.textContent = "Checking…";
     const r = await fetch(`/api/wallet/topup/${encodeURIComponent(b.dataset.recheck)}/verify`, { method: "POST" });

@@ -520,8 +520,9 @@ async function adminSettings({ el, api, reload }) {
         ${methods.map((m) => {
           const info = S.paymentInfo[m];
           return `<div class="pay-set">
-            <label class="chk"><input type="checkbox" name="pm" value="${esc(m)}" ${S.payments.includes(m) ? "checked" : ""}> <b>${esc(m)}</b> ${info.redirect ? '<span class="muted small">(redirect, any crypto)</span>' : '<span class="muted small">(USDT, auto-checked)</span>'}</label>
+            <label class="chk"><input type="checkbox" name="pm" value="${esc(m)}" ${S.payments.includes(m) ? "checked" : ""}> <b>${esc(m)}</b> ${info.provider === "eps" ? '<span class="muted small">(redirect, bKash / Nagad / cards — paid in taka)</span>' : info.redirect ? '<span class="muted small">(redirect, any crypto)</span>' : '<span class="muted small">(USDT, auto-checked)</span>'}</label>
             ${"value" in info ? `<label>${esc(info.label)}<input data-pid="${esc(m)}" value="${esc(info.value)}" maxlength="80"></label>` : ""}
+            ${info.provider === "eps" ? `<label>USD → BDT rate (taka per $1)<input name="bdtRate" type="number" min="1" max="1000" step="0.01" value="${Number(S.bdtRate) || ""}" placeholder="e.g. 127"></label>` : ""}
           </div>`;
         }).join("")}
         <p class="muted small">API keys for automatic checking are set in the server's <code>.env</code> file, not here.</p>
@@ -557,6 +558,7 @@ async function adminSettings({ el, api, reload }) {
         email: f.email.value, whatsapp: f.whatsapp.value, telegram: f.telegram.value, bot: f.bot.value,
         bulkMinQty: f.bulkMinQty.value, topupMin: f.topupMin.value, topupMax: f.topupMax.value,
         payments: $$('[name="pm"]:checked', f).map((c) => c.value), paymentIds,
+        ...(f.bdtRate ? { bdtRate: f.bdtRate.value } : {}),
       },
       categories: f.categories.value.split("\n"),
     };

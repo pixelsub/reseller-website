@@ -7,7 +7,8 @@
 //   CRYPTOMUS_MERCHANT_ID, CRYPTOMUS_PAYMENT_API_KEY (or CRYPTOMUS_API_KEY) -> Cryptomus payment API key (invoices + webhooks)
 //   PIXELSUB_API_KEY                     -> PixelSub reseller API key (live price/stock, no markup + automatic supplier orders)
 //   PIXELSUB_AUTO_ADD=0                  -> don't auto-add new PixelSub products to the store
-//   PUBLIC_URL                           -> e.g. https://pixelsub.shop (used for Cryptomus return/webhook links)
+//   PUBLIC_URL                           -> e.g. https://pixelsub.shop (used for Cryptomus / EPS return links)
+//   EPS_USERNAME, EPS_PASSWORD, EPS_HASH_KEY, EPS_MERCHANT_ID, EPS_STORE_ID (+ EPS_API_BASE for sandbox) -> EPS payment gateway
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
@@ -146,8 +147,145 @@ function cryptomusWebhookValid(data) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+/* ---------- EPS (Easy Payment System, Bangladesh) ---------- */
+// Customer is sent to the EPS page and pays in taka (bKash, Nagad, Rocket, cards, internet banking).
+// Prices are USD, so the BDT amount = USD × SITE.bdtRate (set in admin Settings).
+// EPS has no webhook: it sends the customer back to /api/eps/return, where we ask EPS for the status
+// (CheckMerchantTransactionStatus). Unpaid orders are also re-checked every minute by sweepUnpaid.
+// Env: EPS_USERNAME, EPS_PASSWORD, EPS_HASH_KEY, EPS_MERCHANT_ID, EPS_STORE_ID,
+//      EPS_API_BASE (default live; sandbox: https://sandboxpgapi.eps.com.bd)
+const EPS_BASE = (process.env.EPS_API_BASE || "https://pgapi.eps.com.bd").replace(/\/$/, "");
+const epsReady = () => ["EPS_USERNAME", "EPS_PASSWORD", "EPS_HASH_KEY", "EPS_MERCHANT_ID", "EPS_STORE_ID"].every((k) => process.env[k]);
+// x-hash: base64(HMAC-SHA512(key = UTF-8 hash key, data))
+const epsHash = (data) => crypto.createHmac("sha512", Buffer.from(process.env.EPS_HASH_KEY || "", "utf8")).update(String(data), "utf8").digest("base64");
+let epsTokenCache = { token: "", until: 0 };
+
+async function epsToken() {
+  if (!epsReady()) throw new Error("EPS is not configured on the server.");
+  if (epsTokenCache.token && Date.now() < epsTokenCache.until) return epsTokenCache.token;
+  const userName = process.env.EPS_USERNAME;
+  const r = await fetch(`${EPS_BASE}/v1/Auth/GetToken`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-hash": epsHash(userName) },
+    body: JSON.stringify({ userName, password: process.env.EPS_PASSWORD }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const json = await r.json().catch(() => ({}));
+  if (!r.ok || !json.token) throw new Error(`EPS token error: ${json.errorMessage || json.ErrorMessage || r.status}`);
+  // expireDate has no time zone, so read the expiry from the JWT itself ("exp", seconds, UTC);
+  // refresh 2 minutes early and after 30 minutes at most
+  let exp = NaN;
+  try { exp = JSON.parse(Buffer.from(json.token.split(".")[1], "base64url").toString()).exp * 1000; } catch { /* not a JWT */ }
+  epsTokenCache = { token: json.token, until: Math.min(Number.isFinite(exp) ? exp - 120_000 : Infinity, Date.now() + 30 * 60_000) };
+  return json.token;
+}
+
+async function eps(method, pathname, hashOf, body) {
+  const token = await epsToken();
+  const r = await fetch(EPS_BASE + pathname, {
+    method,
+    headers: { "Content-Type": "application/json", "x-hash": epsHash(hashOf), Authorization: `Bearer ${token}` },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(20_000),
+  });
+  const json = await r.json().catch(() => ({}));
+  if (r.status === 401) epsTokenCache.token = ""; // get a fresh token next time
+  if (!r.ok) throw new Error(`EPS error: ${json.ErrorMessage || json.errorMessage || r.status}`);
+  return json;
+}
+
+// BDT per 1 USD (admin Settings). 0 = not set, EPS can't be used.
+const bdtRate = () => Number(catalog().SITE.bdtRate) || 0;
+
+// Starts an EPS payment for an order/top-up and stores the EPS page link on its payment
+async function createEpsPayment(entity, req, returnPath, user) {
+  const rate = bdtRate();
+  if (!(rate > 0)) throw new Error("EPS: the USD → BDT rate is not set in admin Settings.");
+  const p = entity.payment, base = publicBase(req);
+  const amountBdt = Math.ceil(Number(p.amountUsdt) * rate * 100) / 100;
+  // Unique, digits only, at least 10 digits
+  const mtid = String(Date.now()) + String(crypto.randomInt(100, 1000));
+  const email = user && user.username.includes("@") ? user.username : SITE_EMAIL();
+  const name = (user && user.username.split("@")[0]) || "Customer";
+  const phone = "0" + String(catalog().SITE.whatsapp || "8801700000000").replace(/\D/g, "").replace(/^880?/, "");
+  const products = entity.items ? entity.items.map((i) => `${i.name} (${i.plan}) x${i.qty}`).join(", ") : "Balance top-up";
+  const back = (r) => `${base}/api/eps/return?id=${encodeURIComponent(entity.id)}&r=${r}`;
+  const res = await eps("POST", "/v1/EPSEngine/InitializeEPS", mtid, {
+    merchantId: process.env.EPS_MERCHANT_ID,
+    storeId: process.env.EPS_STORE_ID,
+    CustomerOrderId: entity.id,
+    merchantTransactionId: mtid,
+    transactionTypeId: 1, // web
+    totalAmount: amountBdt,
+    successUrl: back("success"), failUrl: back("fail"), cancelUrl: back("cancel"),
+    customerName: name, customerEmail: email,
+    CustomerAddress: "Dhaka", CustomerCity: "Dhaka", CustomerState: "Dhaka", CustomerPostcode: "1000", CustomerCountry: "BD",
+    CustomerPhone: phone,
+    ShippingMethod: "NO",
+    NoOfItem: String(entity.items ? entity.items.reduce((a, i) => a + i.qty, 0) : 1),
+    ProductName: products.slice(0, 200), ProductProfile: "digital", ProductCategory: "Digital subscription",
+  });
+  const url = res.RedirectURL || res.redirectURL;
+  if (!url) throw new Error(`EPS error: ${res.ErrorMessage || res.errorMessage || "no payment link returned"}`);
+  p.eps = { mtid, amountBdt, rate, transactionId: res.TransactionId || res.transactionId || "" };
+  p.payUrl = url;
+  p.returnPath = returnPath;
+}
+const SITE_EMAIL = () => catalog().SITE.email || "support@pixelsub.shop";
+
+// Starts the right redirect payment (Cryptomus invoice or EPS page) for an order/top-up
+async function startRedirectPayment(entity, req, returnPath, user, lifetimeSec) {
+  if (entity.payment.provider === "eps") return createEpsPayment(entity, req, returnPath, user);
+  return createInvoice(entity, req, returnPath, lifetimeSec);
+}
+
+/* ---------- Binance / Bybit: match the payment by its exact amount ---------- */
+// Every open Binance/Bybit payment gets its own exact USDT amount (the price, plus a cent or more only
+// when another open payment already expects that amount). The customer just sends that amount — no
+// transaction ID — and we find it in the Binance Pay / Bybit history: same amount, USDT, received after
+// the order was placed, and not already used by another order/top-up.
+const AMOUNT_MATCH = ["binance", "bybit"];
+const AMOUNT_HOLD = 2 * 3600_000; // an unpaid amount stays reserved this long (late payments still find their order)
+const heldAmounts = new Map(); // "provider|cents" -> time, covers orders that are not saved yet
+// reserve = false: only tells which amount the next payment would get (checkout preview)
+function uniqueAmount(provider, base, reserve = true) {
+  const now = Date.now(), taken = new Set();
+  for (const [k, at] of heldAmounts) if (now - at > AMOUNT_HOLD) heldAmounts.delete(k); else taken.add(k);
+  for (const x of [...loadOrders(), ...loadTopups()]) {
+    const p = x.payment;
+    if (!p || !p.matchByAmount || p.provider !== provider || p.verified) continue;
+    if (x.status === "pending" || now - Date.parse(x.createdAt) < AMOUNT_HOLD) taken.add(`${provider}|${Math.round(Number(p.amountUsdt) * 100)}`);
+  }
+  let cents = Math.round(base * 100);
+  while (taken.has(`${provider}|${cents}`)) cents++;
+  if (reserve) heldAmounts.set(`${provider}|${cents}`, now);
+  return cents / 100;
+}
+// GET /api/pay/quote?pay=Binance%20Pay&amount=0.72 -> { amountUsdt } the exact amount to send right now
+function payQuote(res, url) {
+  const info = (catalog().SITE.paymentInfo || {})[String(url.searchParams.get("pay") || "")] || {};
+  const amount = r2(Number(url.searchParams.get("amount")));
+  if (!AMOUNT_MATCH.includes(info.provider) || !(amount > 0 && amount <= 100000)) return send(res, 400, { error: "Bad request." });
+  send(res, 200, { amountUsdt: uniqueAmount(info.provider, amount, false) });
+}
+const sameAmount = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
+
+// Finds the incoming USDT payment for this order/top-up. Returns { id, amount } or null.
+async function findPaymentByAmount(e) {
+  const p = e.payment, want = Number(p.amountUsdt);
+  const since = Date.parse(e.createdAt) - 60_000; // a minute of clock difference
+  const free = (id) => id && !trxUsed(String(id), e.id, true);
+  if (p.provider === "bybit") {
+    const row = (await bybitDeposits()).find((x) => norm(x.coin) === "USDT" && Number(x.status) === 2
+      && Number(x.createdTime) >= since && sameAmount(x.amount, want) && free(x.txID || x.id));
+    return row ? { id: String(row.txID || row.id), amount: Number(row.amount) } : null;
+  }
+  const tx = (await binancePayHistory()).find((t) => Number(t.transactionTime) >= since && sameAmount(usdtReceived(t), want) && free(t.transactionId || t.orderId));
+  return tx ? { id: String(tx.transactionId || tx.orderId), amount: usdtReceived(tx) } : null;
+}
+
 /* ---------- Payment verification (all providers) ---------- */
-const PROVIDER_NAME = { binance: "Binance", bybit: "Bybit", cryptomus: "Cryptomus" };
+const PROVIDER_NAME = { binance: "Binance", bybit: "Bybit", cryptomus: "Cryptomus", eps: "EPS" };
 const clearPayCaches = () => { payCache.at = 0; bybitCache.at = 0; };
 
 // Returns { ok, note }. Marks the payment verified when the provider confirms an incoming payment
@@ -171,6 +309,27 @@ async function verifyPayment(e) {
     }
     got = Number(info.amount);
     p.trx = info.uuid || p.trx;
+  } else if (p.provider === "eps") {
+    if (!p.eps || !p.eps.mtid) return { ok: false, note: "The EPS payment was not started. Please place a new one." };
+    const mtid = p.eps.mtid;
+    const info = await eps("GET", `/v1/EPSEngine/CheckMerchantTransactionStatus?merchantTransactionId=${encodeURIComponent(mtid)}`, mtid);
+    const status = String(info.Status || info.status || "").toLowerCase();
+    if (status !== "success") {
+      return { ok: false, note: /fail|cancel|declin|expire/.test(status)
+        ? "The EPS payment failed or was cancelled. Please place a new one."
+        : "Waiting for your payment on EPS." };
+    }
+    const gotBdt = Number(String(info.TotalAmount ?? info.totalAmount ?? "").replace(/,/g, ""));
+    if (!(gotBdt + 0.01 >= p.eps.amountBdt)) return { ok: false, note: `Amount too low: received ৳${gotBdt}, expected ৳${p.eps.amountBdt}.` };
+    p.trx = info.EpsTransactionId || info.epsTransactionId || p.trx;
+    p.eps.paidVia = info.FinancialEntity || info.financialEntity || "";
+    p.eps.paidBdt = gotBdt;
+    got = need; // paid in full in taka
+  } else if (p.matchByAmount) {
+    const hit = await findPaymentByAmount(e);
+    if (!hit) return { ok: false, note: `Waiting for your payment of exactly ${Number(p.amountUsdt).toFixed(2)} USDT on ${name}. It's confirmed automatically about a minute after it arrives.` };
+    p.trx = hit.id;
+    got = hit.amount;
   } else {
     const trx = norm(p.trx);
     if (trxUsed(trx, e.id, true)) return { ok: false, note: `This ${name} transaction ID was already used.` };
@@ -196,6 +355,7 @@ async function verifyPayment(e) {
   p.verifiedAt = new Date().toISOString();
   p.receivedUsdt = got;
   if (e.items && e.status === "pending") e.status = "processing";
+  if (p.provider === "eps") return { ok: true, note: `Verified via EPS: ৳${p.eps.paidBdt} received${p.eps.paidVia ? ` (${p.eps.paidVia})` : ""}.` };
   return { ok: true, note: `Verified via ${name}: ${got} ${p.provider === "cryptomus" ? "USD" : "USDT"} received.` };
 }
 
@@ -238,6 +398,10 @@ function fillPlaceholders(data) {
     const def = (D.paymentInfo || {})[m];
     if (def && "value" in info && (!info.value || info.value === PLACEHOLDERS.payId)) info.value = def.value;
   }
+  // Payment methods added to data.js later (e.g. EPS) show up in admin Settings, switched off until enabled there
+  S.paymentInfo = S.paymentInfo || {};
+  for (const [m, def] of Object.entries(D.paymentInfo || {})) if (!S.paymentInfo[m]) S.paymentInfo[m] = { ...def };
+  if (S.bdtRate === undefined) S.bdtRate = D.bdtRate || 0;
   return data;
 }
 
@@ -944,8 +1108,9 @@ async function createOrder(req, res) {
   if (useBalance && !hasWallet(user)) return send(res, 403, { error: "This account can't pay from balance." });
   if (!useBalance && !SITE.payments.includes(payment.method)) return send(res, 400, { error: "Choose a payment method." });
   const info = (SITE.paymentInfo || {})[payment.method] || {};
-  if (!useBalance && !info.redirect && !payment.trx) return send(res, 400, { error: "Transaction ID is required." });
-  if (useBalance || info.redirect) { payment.trx = ""; payment.sender = ""; }
+  const byAmount = !useBalance && AMOUNT_MATCH.includes(info.provider); // Binance / Bybit: matched by the exact amount
+  if (!useBalance && !info.redirect && !byAmount && !payment.trx) return send(res, 400, { error: "Transaction ID is required." });
+  if (useBalance || info.redirect || byAmount) { payment.trx = ""; payment.sender = ""; }
   if (PROOF_PROVIDERS.includes(info.provider)) payment.sender = ""; // Binance: the Order ID alone is enough
   if (!Array.isArray(body.items) || !body.items.length || body.items.length > 50) return send(res, 400, { error: "Your cart is empty." });
 
@@ -964,6 +1129,7 @@ async function createOrder(req, res) {
     payment.auto = true;
     payment.provider = info.provider;
     payment.amountUsdt = total; // prices are USD, paid 1:1 in USDT
+    if (byAmount) { payment.matchByAmount = true; payment.amountUsdt = uniqueAmount(info.provider, total); }
   }
 
   if (payment.trx && trxUsed(payment.trx)) {
@@ -990,11 +1156,12 @@ async function createOrder(req, res) {
     order.status = "processing";
   }
   if (info.redirect) {
-    try { await createInvoice(order, req, `/order.html?id=${order.id}&t=${order.token}`, ORDER_TTL / 1000); }
-    catch (e) { console.error(e.message); return send(res, 502, { error: "Could not start the Cryptomus payment. Please try another method." }); }
-  } else if (payment.auto) {
+    try { await startRedirectPayment(order, req, `/order.html?id=${order.id}&t=${order.token}`, user, ORDER_TTL / 1000); }
+    catch (e) { console.error(e.message); return send(res, 502, { error: `Could not start the ${payment.method} payment. Please try another method.` }); }
+  } else if (payment.auto && !byAmount) { // by-amount payments can't have arrived yet; the order page and sweep check them
     await tryVerify(order);
   }
+  if (byAmount) payment.verifyNote = `Send exactly ${Number(payment.amountUsdt).toFixed(2)} USDT. It's confirmed automatically about a minute after it arrives.`;
   autoDeliver(order); // paid already (balance / Binance / Bybit) -> hand over the accounts now
   const orders = loadOrders(); // read after any await so concurrent orders aren't lost
   orders.unshift(order);
@@ -1203,6 +1370,11 @@ async function sweepUnpaid() {
         else if (o.payment.auto && Date.now() - (o.payment.lastCheck || 0) >= 55_000) await verifyOrder(o.id);
       } catch (e) { console.error(`Unpaid order check ${o.id}:`, e.message); }
     }
+    // Balance top-ups paid by exact amount (Binance / Bybit): look for the payment every minute for a day
+    for (const t of loadTopups().filter((x) => x.status === "pending" && x.payment.matchByAmount && Date.now() - Date.parse(x.createdAt) < 24 * 3600_000)) {
+      try { if (Date.now() - (t.payment.lastCheck || 0) >= 55_000) await verifyTopup(t.id); }
+      catch (e) { console.error(`Top-up check ${t.id}:`, e.message); }
+    }
   } finally { unpaidSweepRunning = false; }
 }
 setInterval(sweepUnpaid, 60_000).unref();
@@ -1237,25 +1409,54 @@ async function createTopup(req, res) {
   const payment = { method: str(body.pay, 40), sender: str(body.sender, 40), trx: str(body.trx, 60) };
   if (!SITE.payments.includes(payment.method)) return send(res, 400, { error: "Choose a payment method." });
   const info = (SITE.paymentInfo || {})[payment.method] || {};
-  if (info.redirect) { payment.trx = ""; payment.sender = ""; }
+  const byAmount = AMOUNT_MATCH.includes(info.provider); // Binance / Bybit: matched by the exact amount
+  if (info.redirect || byAmount) { payment.trx = ""; payment.sender = ""; }
   else if (!payment.trx) return send(res, 400, { error: "Transaction ID is required." });
   if (payment.trx && trxUsed(payment.trx)) return send(res, 400, { error: "This Transaction ID was already used." });
   if (PROOF_PROVIDERS.includes(info.provider)) payment.sender = "";
+  let credit = amount;
   if (info.provider) {
     payment.auto = true;
     payment.provider = info.provider;
     payment.amountUsdt = amount;
+    if (byAmount) {
+      payment.matchByAmount = true;
+      payment.amountUsdt = credit = uniqueAmount(info.provider, amount); // the few extra cents are added to the balance too
+      payment.verifyNote = `Send exactly ${Number(payment.amountUsdt).toFixed(2)} USDT. It's added automatically about a minute after it arrives.`;
+    }
   }
-  const t = { id: newId("TU"), username: u.username, amount, status: "pending", payment, createdAt: new Date().toISOString() };
+  const t = { id: newId("TU"), username: u.username, amount: credit, status: "pending", payment, createdAt: new Date().toISOString() };
   if (info.redirect) {
-    try { await createInvoice(t, req, "/account.html#add"); }
-    catch (e) { console.error(e.message); return send(res, 502, { error: "Could not start the Cryptomus payment. Please try another method." }); }
+    try { await startRedirectPayment(t, req, "/account.html#add", u); }
+    catch (e) { console.error(e.message); return send(res, 502, { error: `Could not start the ${payment.method} payment. Please try another method.` }); }
   }
   const topups = loadTopups();
   topups.unshift(t);
   saveTopups(topups);
-  console.log(`Top-up request ${t.id}: ${u.username} ${SITE.currency}${amount} via ${payment.method}`);
-  send(res, 201, payment.auto && !info.redirect ? await verifyTopup(t.id) : t);
+  console.log(`Top-up request ${t.id}: ${u.username} ${SITE.currency}${credit} via ${payment.method}`);
+  send(res, 201, payment.auto && !info.redirect && !byAmount ? await verifyTopup(t.id) : t);
+}
+
+// EPS sends the customer back here (success / fail / cancel). Whatever the query string says, we only
+// trust EPS's own status check, then send the customer to their order page or balance page.
+const epsReturnSeen = new Map(); // id -> last check time (stops reload loops hammering EPS)
+async function epsReturn(req, res, url) {
+  const id = String(url.searchParams.get("id") || "");
+  const go = (to) => { res.writeHead(302, { Location: to }); res.end(); };
+  const isTopup = id.startsWith("TU");
+  const e = isTopup ? loadTopups().find((x) => x.id === id) : loadOrders().find((o) => o.id === id);
+  if (!e || !e.payment || e.payment.provider !== "eps") return go("/");
+  const back = e.payment.returnPath || (isTopup ? "/account.html#add" : "/");
+  const last = epsReturnSeen.get(id) || 0;
+  if (Date.now() - last > 5_000) {
+    epsReturnSeen.set(id, Date.now());
+    try {
+      if (isTopup) { if (e.status === "pending") await verifyTopup(id); }
+      else if (e.status === "pending" || (e.status === "cancelled" && e.expired)) await verifyOrder(id, { reopen: true });
+    } catch (err) { console.error(`EPS return ${id}:`, err.message); }
+  }
+  if (epsReturnSeen.size > 1000) epsReturnSeen.clear();
+  go(back);
 }
 
 // Cryptomus calls this when an invoice status changes. We check the signature, then re-confirm
@@ -1577,9 +1778,16 @@ async function adminSaveSettings(req, res) {
     set(k, k === "bulkMinQty" ? Math.max(2, Math.floor(n)) : r2(n));
   }
   if (S.topupMin > S.topupMax) return send(res, 400, { error: "Minimum top-up can't be more than the maximum." });
+  if (s.bdtRate !== undefined && s.bdtRate !== "") {
+    const n = Number(s.bdtRate);
+    if (!(n >= 1 && n <= 1000)) return send(res, 400, { error: "USD → BDT rate must be between 1 and 1000 (e.g. 127)." });
+    set("bdtRate", r2(n));
+  }
   if (s.payments !== undefined) {
     const list = (Array.isArray(s.payments) ? s.payments : []).filter((m) => S.paymentInfo[m]);
     if (!list.length) return send(res, 400, { error: "Keep at least one payment method on." });
+    if (list.some((m) => S.paymentInfo[m].provider === "eps") && !(Number(s.bdtRate ?? S.bdtRate) >= 1))
+      return send(res, 400, { error: "Set the USD → BDT rate before turning EPS on." });
     set("payments", list);
   }
   if (s.paymentIds) for (const [m, v] of Object.entries(s.paymentIds)) {
@@ -1844,6 +2052,8 @@ async function api(req, res, url) {
     return send(res, 200, loadOrders().filter((o) => o.customer.username === u.username).map((o) => publicOrder(o, true)));
   }
   if (route === "POST cryptomus/webhook") return cryptomusWebhook(req, res);
+  if (route === "GET eps/return" || route === "POST eps/return") return epsReturn(req, res, url);
+  if (route === "GET pay/quote") return payQuote(res, url);
   if (route === "GET stock") return send(res, 200, stockCounts());
   if (route === "GET wallet") return walletInfo(req, res);
   if (route === "POST wallet/topup") return createTopup(req, res);
