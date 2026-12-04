@@ -79,13 +79,15 @@ Every change is live on the site immediately.
 - **Reseller program (by approval):** anyone can create an account at `login.html` ("Apply as reseller") with an email, password and the link of their **website or bot** (required; a bot can be given as `@handle`). The account starts as **Pending**: it can order like a normal member (normal prices) but has **no reseller price and no wallet**. In **Admin → Resellers** the admin sees the link, contact and note under **Pending**, and presses **Approve** or **Reject** (with a reason shown to the applicant, who can fix the link and apply again). Only approved resellers get the 2+ price, the wallet and Balance payment; an approved reseller can later be **revoked**. One link can't be used by two active applications. Accounts created before this feature count as approved.
 - Accounts are stored in `storage/users.json` (passwords hashed with scrypt); logins use an HttpOnly cookie for 30 days. 10 wrong logins per IP lock that IP for 15 minutes.
 
-## Reseller profile & balance (`account.html`)
+## Profile & balance (`account.html`)
+Every logged-in account has a balance — normal buyers too, not only approved resellers. Buyers get a **Balance** tab
+(history + Top up) next to Orders / Reseller / Settings; reseller-only extras (2+ price, API) still need approval.
 - **Overview** — balance, total orders, total spent, money saved with reseller prices, recent orders.
 - **Add balance** — amount (`SITE.topupMin`–`SITE.topupMax`), payment method with tap-to-copy details, Transaction ID.
   Top-ups are added automatically once Binance / Bybit / Cryptomus confirms the payment (admin can also approve manually).
 - **My orders**, **Balance history** (every top-up, order payment, refund and admin adjustment) and **Settings** (change password, log out).
-- At checkout a logged-in reseller can choose **My balance**: the amount is deducted instantly and the order is marked paid.
-- Admin panel → **Balance requests** (approve / reject / check payment) and **Resellers** (see balances, add or deduct money).
+- At checkout any logged-in account can choose **My balance**: the amount is deducted instantly and the order is marked paid.
+- Admin panel → **Balance requests** (approve / reject / check payment) and **Resellers** (see balances; the **+ Balance** button adds or deducts money on every tab, Buyers included).
   Cancelling an order that was paid from balance refunds it automatically (once).
 - Data: `storage/topups.json` (requests), `storage/wallet.json` (balance history); the balance itself is in `storage/users.json`.
 

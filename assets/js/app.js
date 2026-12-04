@@ -89,7 +89,7 @@ async function copyText(text, el) {
 }
 
 /* Payment fields shared by checkout and "Add balance".
-   allowBalance adds "Balance" as the first option (resellers paying from their wallet). */
+   allowBalance adds "Balance" as the first option (any logged-in account paying from its wallet). */
 function payFields(allowBalance) {
   const opts = (allowBalance ? [`<option value="Balance">My balance (${money(USER.balance)} available)</option>`] : [])
     .concat(SITE.payments.map((p) => `<option>${esc(p)}</option>`));
@@ -272,7 +272,7 @@ function renderHeader() {
         ${USER ? `<a href="account.html" class="nav-login-link">My Profile</a>` : `<a href="login.html" class="nav-login-link">Login / Join</a>`}
       </nav>
       ${USER
-        ? `<a class="nav-user" href="account.html" title="My profile · ${esc(USER.username)}">${ICON.users}<span>${esc(shortName(USER.username))}</span>${USER.reseller ? `<b>${money(USER.balance)}</b>` : USER.status === "member" ? "" : `<b class="pend">${USER.status === "rejected" ? "Not approved" : "Pending"}</b>`}</a>`
+        ? `<a class="nav-user" href="account.html" title="My profile · ${esc(USER.username)}">${ICON.users}<span>${esc(shortName(USER.username))}</span>${USER.reseller || USER.status === "member" ? `<b>${money(USER.balance)}</b>` : `<b class="pend">${USER.status === "rejected" ? "Not approved" : "Pending"}</b>`}</a>`
         : `<a class="btn btn-outline nav-login" href="login.html">Login</a>`}
       <a class="btn btn-primary nav-cart" href="cart.html">${ICON.cart}<span>Cart</span><span class="cart-count" hidden>0</span></a>
       <button class="nav-toggle" aria-label="Menu" aria-expanded="false">${ICON.menu}</button>
@@ -745,7 +745,7 @@ function initCart() {
             ? `<div class="acct-note ok">${ICON.users}<span>Ordering as reseller <b>${esc(USER.username)}</b></span></div>`
             : `<div class="acct-note">${ICON.tag}<span>Ordering as <b>${esc(USER.username)}</b>.${couldSave ? ` Resellers save <b>${money(couldSave)}</b> on this order —` : ""} ${resellerCta("cart.html")} for 2+ prices.</span></div>`}
           <form id="checkout-form">
-            ${payFields(isRes())}
+            ${payFields(true)}
             <div class="form-error" id="form-error" hidden></div>
             <button class="btn btn-primary btn-block" type="submit" id="place-btn">Place order · ${money(subtotal)}</button>
           </form>`}
@@ -1217,7 +1217,7 @@ function initAdmin() {
     const body = `
       <p class="muted small">${u.code ? `<span class="ucode">${esc(u.code)}</span> · ` : ""}${KIND_LABEL[u.status] || "Account"} · joined ${fmtDate(u.createdAt)}${u.tempPassword ? ' · <span class="status s-pending">Temp password</span>' : ""}</p>
       <div class="ud-stats">
-        <div><small>Balance</small><b class="amt-plus" id="ud-bal">${money(u.balance)}</b>${u.status === "approved" ? `<button type="button" class="link-btn ud-adj" data-udadj>${ICON.plus} Add / deduct</button>` : ""}</div>
+        <div><small>Balance</small><b class="amt-plus" id="ud-bal">${money(u.balance)}</b>${!u.disabled ? `<button type="button" class="link-btn ud-adj" data-udadj>${ICON.plus} Add / deduct</button>` : ""}</div>
         <div><small>Orders</small><b>${s.orders}</b>${s.orders ? `<small>${s.delivered} delivered</small>` : ""}</div>
         <div><small>Total spent</small><b>${money(s.spent)}</b><small>paid orders only</small></div>
         <div><small>Last order</small><b class="ud-date">${s.lastOrderAt ? fmtDate(s.lastOrderAt) : "—"}</b></div>
@@ -1291,7 +1291,7 @@ function initAdmin() {
           <td class="tu-actions">
             ${u.status !== "approved" && u.status !== "member" ? '<button class="btn btn-primary" data-rv="approve">Approve</button>' : ""}
             ${u.status !== "rejected" && u.status !== "member" ? `<button class="btn btn-outline" data-rv="reject">${u.status === "approved" ? "Revoke" : "Reject"}</button>` : ""}
-            ${u.status === "approved" ? `<button class="btn btn-primary" data-adj>${ICON.plus} Balance</button>` : ""}
+            <button class="btn btn-primary" data-adj>${ICON.plus} Balance</button>
           </td>
         </tr>`).join("")}</tbody></table></div>` : `<div class="empty card">${q ? "No account matches this search." : userTab === "pending" ? "No applications waiting." : userTab === "member" ? "No buyer accounts yet." : `No ${userTab} resellers.`}</div>`);
     };
@@ -1644,14 +1644,107 @@ function bindDashboard() {
   $$("[data-go]").forEach((b) => b.addEventListener("click", () => $("#" + b.dataset.go).scrollIntoView({ behavior: "smooth", block: "start" })));
 }
 
+/* ---------- Wallet (every logged-in account: buyers and resellers) ---------- */
+const TOPUP_LABEL = { pending: "Waiting for check", completed: "Added", rejected: "Rejected" };
+const TX_LABEL = { topup: "Balance top-up", order: "Purchase", refund: "Refund", adjust: "Adjustment" };
+
+async function loadWallet() {
+  const r = await fetch("/api/wallet");
+  const w = r.ok ? await r.json() : { balance: USER.balance || 0, ledger: [], topups: [], stats: { orders: 0, spent: 0, saved: 0 } };
+  USER.balance = w.balance;
+  $$(".nav-user b:not(.pend)").forEach((b) => (b.textContent = money(w.balance)));
+  return w;
+}
+
+const walletTxRow = (x) => {
+  const plus = x.amount >= 0;
+  return `<div class="ad-row ad-tx">
+    <span class="ad-tx-ico ${plus ? "plus" : ""}">${plus ? ICON.plus : ICON.cart}</span>
+    <div class="ad-row-info"><b>${TX_LABEL[x.type] || esc(x.type)}</b>
+      <small>${x.note ? `<span class="ad-ref">${esc(x.note)}</span> ` : ""}${fmtDate(x.createdAt)}</small></div>
+    <div class="ad-row-end"><b class="${plus ? "amt-plus" : "amt-minus"}">${plus ? "+" : "−"}${money(Math.abs(x.amount))}</b><small>${money(x.balanceAfter)}</small></div>
+  </div>`;
+};
+
+const walletTopupRows = (list) => list.map((t) => `
+  <div class="cart-line topup-line">
+    <div class="cl-info"><b>${money(t.amount)} via ${esc(t.payment.method)}</b>
+      <span class="muted small">${fmtDate(t.createdAt)}${t.payment.trx && t.payment.provider !== "cryptomus" ? ` · ID ${esc(t.payment.trx)}` : ""}</span>
+      ${t.status === "pending" && t.payment.verifyNote ? `<span class="small verify-inline">${esc(t.payment.verifyNote)}</span>` : ""}
+      ${t.status === "rejected" && t.note ? `<span class="small bal-short">${esc(t.note)}</span>` : ""}
+    </div>
+    <span class="status ${t.status === "completed" ? "s-delivered" : t.status === "rejected" ? "s-cancelled" : "s-pending"}">${TOPUP_LABEL[t.status]}</span>
+    ${t.status === "pending" && t.payment.auto ? `<span class="tu-actions">${t.payment.payUrl ? `<a class="btn btn-primary" href="${esc(t.payment.payUrl)}">Pay now</a> ` : ""}<button class="btn btn-outline" data-recheck="${esc(t.id)}">Check again</button></span>` : "<span></span>"}
+  </div>`).join("");
+
+// showSaved: resellers also see how much the reseller price saved them
+const walletBalanceView = (W, showSaved) => `
+  <div class="ad-stats">
+    ${showSaved ? "" : `<div><small>Balance</small><b>${money(W.balance)}</b></div>`}
+    <div><small>Total spent</small><b>${money(W.stats.spent)}</b></div>
+    ${showSaved ? `<div><small>Saved (reseller price)</small><b class="amt-plus">${money(W.stats.saved)}</b></div>` : ""}
+    <a href="#add" class="ad-stats-cta">${ICON.plus} Top up</a>
+  </div>
+  ${W.ledger.length ? `<div class="card ad-list">${W.ledger.map(walletTxRow).join("")}</div>`
+    : `<div class="card ad-empty"><b>No balance activity yet</b><p class="muted small">Top up your balance to pay for orders instantly.</p><a class="btn btn-primary" href="#add">Top up</a></div>`}`;
+
+const walletAddView = (W) => `
+  <a class="ad-back" href="#balance">${ICON.back} Balance</a>
+  <div class="acc-two">
+    <form class="card acc-form" id="topup-form">
+      <h3>Add balance</h3>
+      <label>Amount (${SITE.currency})<input name="amount" type="number" min="${SITE.topupMin}" max="${SITE.topupMax}" step="0.01" required placeholder="${SITE.topupMin} – ${SITE.topupMax}"></label>
+      <div class="chips">${[5, 10, 25, 50].map((a) => `<button type="button" class="tab" data-amt="${a}">${money(a)}</button>`).join("")}</div>
+      ${payFields(false)}
+      <div class="form-error" id="topup-error" hidden></div>
+      <button class="btn btn-primary btn-block" id="topup-btn">Submit</button>
+      <p class="muted small">Balance is added automatically as soon as your payment is confirmed by ${SITE.payments.map(esc).join(", ")}.</p>
+    </form>
+    <div>
+      <div class="acc-section-head"><h3>Your requests</h3></div>
+      <div class="card cart-list">${W.topups.length ? walletTopupRows(W.topups) : `<p class="muted" style="padding:18px 0">No balance requests yet.</p>`}</div>
+    </div>
+  </div>`;
+
+// Binds the "Add balance" form and the "Check again" buttons. refresh: reload the wallet and re-render.
+function bindTopupView(refresh) {
+  const form = $("#topup-form");
+  const amt = () => Math.max(0, r2(Number(form.amount.value) || 0));
+  const update = bindPayForm(form, amt);
+  form.amount.addEventListener("input", update);
+  $$("[data-amt]", form).forEach((b) => b.addEventListener("click", () => { form.amount.value = b.dataset.amt; update(); }));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const err = $("#topup-error"), btn = $("#topup-btn");
+    err.hidden = true; btn.disabled = true; btn.textContent = "Submitting…";
+    let pay;
+    try { pay = await payBody(form); } catch (ex) { err.textContent = ex.message; err.hidden = false; btn.disabled = false; btn.textContent = "Submit"; return; }
+    const r = await fetch("/api/wallet/topup", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ amount: amt(), ...pay }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { err.textContent = d.error || "Could not submit."; err.hidden = false; btn.disabled = false; btn.textContent = "Submit"; return; }
+    if (d.payment && d.payment.payUrl && d.status === "pending") { location.href = d.payment.payUrl; return; }
+    toast(d.status === "completed" ? `${money(d.amount)} added to your balance` : "Request submitted — we'll add it after checking");
+    await refresh();
+  });
+  $$("[data-recheck]").forEach((b) => b.addEventListener("click", async () => {
+    b.disabled = true; b.textContent = "Checking…";
+    const r = await fetch(`/api/wallet/topup/${encodeURIComponent(b.dataset.recheck)}/verify`, { method: "POST" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) toast(esc(d.error || "Check failed"));
+    else if (d.status === "completed") toast(`${money(d.amount)} added to your balance`);
+    await refresh();
+  }));
+}
+
 /* ---------- Page: Profile of a member whose reseller application isn't approved (yet) ---------- */
 async function initApplicantAccount() {
   const root = $("#account-root");
   const member = () => USER.status === "member"; // buyer account that never applied
-  const TABS = [["status", member() ? "Reseller program" : "Application"], ["orders", "My orders"], ["settings", "Settings"]];
+  const TABS = [["status", member() ? "Reseller program" : "Application"], ["orders", "My orders"], ["balance", "Balance"], ["settings", "Settings"]];
   const TYPE_LABEL = { website: "Website / online store", bot: "Telegram / WhatsApp bot", other: "Facebook page / group / other" };
   const PH = { website: "https://yourstore.com", bot: "https://t.me/yourbot  or  @yourbot", other: "https://facebook.com/yourpage" };
-  let orders = [];
+  let orders = [], W = null;
   const safeHref = (u) => (/^https?:\/\//i.test(u) ? u : "#");
 
   const statusView = () => {
@@ -1727,24 +1820,25 @@ async function initApplicantAccount() {
       </div>
     </div>`;
 
-  const views = { status: statusView, orders: () => accOrdersView(orders), settings: settingsView };
+  const views = { status: statusView, orders: () => accOrdersView(orders), balance: () => walletBalanceView(W, false), add: () => walletAddView(W), settings: settingsView };
   const render = () => {
-    const tab = TABS.some(([k]) => "#" + k === location.hash) ? location.hash.slice(1) : (USER.tempPassword ? "settings" : member() ? "orders" : "status");
-    const spent = r2(orders.filter((o) => o.status === "delivered" || o.status === "processing").reduce((a, o) => a + o.total, 0));
+    const h = location.hash.slice(1);
+    const tab = views[h] ? h : (USER.tempPassword ? "settings" : member() ? "orders" : "status");
     const rej = USER.status === "rejected";
     root.innerHTML = accDashboard({
-      orders, tab, view: views[tab](),
-      tabs: [TABS[1], TABS[0], TABS[2]].map(([k, l]) => [k, k === "orders" ? "Orders" : k === "status" ? (member() ? "Reseller" : "Application") : l]),
+      orders, tab: tab === "add" ? "balance" : tab, view: views[tab](),
+      tabs: [TABS[1], TABS[2], TABS[0], TABS[3]].map(([k, l]) => [k, k === "orders" ? "Orders" : k === "status" ? (member() ? "Reseller" : "Application") : l]),
       card: {
         badge: member() ? "BUYER" : rej ? "NOT APPROVED" : "PENDING",
-        label: "Total spent", value: money(spent),
-        action: `<a class="ad-cta" href="#status">${member() ? ICON.plus + " Become reseller" : rej ? "Fix application" : ICON.clock + " Under review"}</a>`,
+        label: "Balance", value: money(W.balance),
+        action: `<a class="ad-cta" href="#add">${ICON.plus} Top up</a>`,
       },
       banner: member()
         ? { href: "#status", title: "Become a reseller", text: `Reseller prices on ${SITE.bulkMinQty}+ pieces and a wallet` }
         : { href: "landing.html", title: "Wholesale & bot", text: "Resell our products with your own bot" },
     });
     bindDashboard();
+    if (tab === "add") bindTopupView(async () => { W = await loadWallet(); render(); });
     const af = $("#apply-form");
     if (af) {
       af.type.addEventListener("change", () => (af.link.placeholder = PH[af.type.value]));
@@ -1773,8 +1867,9 @@ async function initApplicantAccount() {
     });
   };
 
-  const r = await fetch("/api/my/orders");
+  const [r, w] = await Promise.all([fetch("/api/my/orders"), loadWallet()]);
   orders = r.ok ? await r.json() : [];
+  W = w;
   render();
   window.addEventListener("hashchange", render);
 }
@@ -1787,64 +1882,15 @@ async function initAccount() {
   let newKey = ""; // full API key, shown once right after it's created
   const OLD_HASH = { overview: "balance", history: "balance" }; // links from before the redesign
   let W = null, orders = [];
-  const TOPUP_LABEL = { pending: "Waiting for check", completed: "Added", rejected: "Rejected" };
-  const TX_LABEL = { topup: "Balance top-up", order: "Purchase", refund: "Refund", adjust: "Adjustment" };
 
   const load = async () => {
-    const [w, o] = await Promise.all([fetch("/api/wallet").then((r) => r.json()), fetch("/api/my/orders").then((r) => r.json())]);
-    W = w; orders = o; USER.balance = w.balance;
-    $$(".nav-user b:not(.pend)").forEach((b) => (b.textContent = money(w.balance)));
+    const [w, o] = await Promise.all([loadWallet(), fetch("/api/my/orders").then((r) => r.json())]);
+    W = w; orders = o;
   };
-
-  const txRow = (x) => {
-    const plus = x.amount >= 0;
-    return `<div class="ad-row ad-tx">
-      <span class="ad-tx-ico ${plus ? "plus" : ""}">${plus ? ICON.plus : ICON.cart}</span>
-      <div class="ad-row-info"><b>${TX_LABEL[x.type] || esc(x.type)}</b>
-        <small>${x.note ? `<span class="ad-ref">${esc(x.note)}</span> ` : ""}${fmtDate(x.createdAt)}</small></div>
-      <div class="ad-row-end"><b class="${plus ? "amt-plus" : "amt-minus"}">${plus ? "+" : "−"}${money(Math.abs(x.amount))}</b><small>${money(x.balanceAfter)}</small></div>
-    </div>`;
-  };
-
-  const topupRows = (list) => list.map((t) => `
-    <div class="cart-line topup-line">
-      <div class="cl-info"><b>${money(t.amount)} via ${esc(t.payment.method)}</b>
-        <span class="muted small">${fmtDate(t.createdAt)}${t.payment.trx && t.payment.provider !== "cryptomus" ? ` · ID ${esc(t.payment.trx)}` : ""}</span>
-        ${t.status === "pending" && t.payment.verifyNote ? `<span class="small verify-inline">${esc(t.payment.verifyNote)}</span>` : ""}
-        ${t.status === "rejected" && t.note ? `<span class="small bal-short">${esc(t.note)}</span>` : ""}
-      </div>
-      <span class="status ${t.status === "completed" ? "s-delivered" : t.status === "rejected" ? "s-cancelled" : "s-pending"}">${TOPUP_LABEL[t.status]}</span>
-      ${t.status === "pending" && t.payment.auto ? `<span class="tu-actions">${t.payment.payUrl ? `<a class="btn btn-primary" href="${esc(t.payment.payUrl)}">Pay now</a> ` : ""}<button class="btn btn-outline" data-recheck="${esc(t.id)}">Check again</button></span>` : "<span></span>"}
-    </div>`).join("");
 
   const views = {
-    balance: () => `
-      <div class="ad-stats">
-        <div><small>Total spent</small><b>${money(W.stats.spent)}</b></div>
-        <div><small>Saved (reseller price)</small><b class="amt-plus">${money(W.stats.saved)}</b></div>
-        <a href="#add" class="ad-stats-cta">${ICON.plus} Top up</a>
-      </div>
-      ${W.ledger.length ? `<div class="card ad-list">${W.ledger.map(txRow).join("")}</div>`
-        : `<div class="card ad-empty"><b>No balance activity yet</b><p class="muted small">Top up your balance to pay for orders instantly.</p><a class="btn btn-primary" href="#add">Top up</a></div>`}`,
-
-    add: () => `
-      <a class="ad-back" href="#balance">${ICON.back} Balance</a>
-      <div class="acc-two">
-        <form class="card acc-form" id="topup-form">
-          <h3>Add balance</h3>
-          <label>Amount (${SITE.currency})<input name="amount" type="number" min="${SITE.topupMin}" max="${SITE.topupMax}" step="0.01" required placeholder="${SITE.topupMin} – ${SITE.topupMax}"></label>
-          <div class="chips">${[5, 10, 25, 50].map((a) => `<button type="button" class="tab" data-amt="${a}">${money(a)}</button>`).join("")}</div>
-          ${payFields(false)}
-          <div class="form-error" id="topup-error" hidden></div>
-          <button class="btn btn-primary btn-block" id="topup-btn">Submit</button>
-          <p class="muted small">Balance is added automatically as soon as your payment is confirmed by ${SITE.payments.map(esc).join(", ")}.</p>
-        </form>
-        <div>
-          <div class="acc-section-head"><h3>Your requests</h3></div>
-          <div class="card cart-list">${W.topups.length ? topupRows(W.topups) : `<p class="muted" style="padding:18px 0">No balance requests yet.</p>`}</div>
-        </div>
-      </div>`,
-
+    balance: () => walletBalanceView(W, true),
+    add: () => walletAddView(W),
     orders: () => accOrdersView(orders),
 
     api: () => {
@@ -1938,35 +1984,7 @@ async function initAccount() {
   };
 
   const bindView = (tab) => {
-    if (tab === "add") {
-      const form = $("#topup-form");
-      const amt = () => Math.max(0, r2(Number(form.amount.value) || 0));
-      const refresh = bindPayForm(form, amt);
-      form.amount.addEventListener("input", refresh);
-      $$("[data-amt]", form).forEach((b) => b.addEventListener("click", () => { form.amount.value = b.dataset.amt; refresh(); }));
-      form.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const err = $("#topup-error"), btn = $("#topup-btn");
-        err.hidden = true; btn.disabled = true; btn.textContent = "Submitting…";
-        let pay;
-        try { pay = await payBody(form); } catch (ex) { err.textContent = ex.message; err.hidden = false; btn.disabled = false; btn.textContent = "Submit"; return; }
-        const r = await fetch("/api/wallet/topup", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ amount: amt(), ...pay }) });
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) { err.textContent = d.error || "Could not submit."; err.hidden = false; btn.disabled = false; btn.textContent = "Submit"; return; }
-        if (d.payment && d.payment.payUrl && d.status === "pending") { location.href = d.payment.payUrl; return; }
-        toast(d.status === "completed" ? `${money(d.amount)} added to your balance` : "Request submitted — we'll add it after checking");
-        await load(); render();
-      });
-      $$("[data-recheck]").forEach((b) => b.addEventListener("click", async () => {
-        b.disabled = true; b.textContent = "Checking…";
-        const r = await fetch(`/api/wallet/topup/${encodeURIComponent(b.dataset.recheck)}/verify`, { method: "POST" });
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) toast(esc(d.error || "Check failed"));
-        else if (d.status === "completed") toast(`${money(d.amount)} added to your balance`);
-        await load(); render();
-      }));
-    }
+    if (tab === "add") bindTopupView(async () => { await load(); render(); });
     if (tab === "api") {
       $$("#acc-view [data-copy]").forEach((c) => c.addEventListener("click", () => copyText(c.dataset.copy, c)));
       $$("[data-apikey]").forEach((b) => b.addEventListener("click", async () => {

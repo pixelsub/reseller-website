@@ -717,6 +717,9 @@ function failedAttempt(req) {
 // Status: "member" (buyer, never applied) → "pending" (applied) → "approved" / "rejected".
 const userStatus = (u) => u.status || "approved";
 const isReseller = (u) => !!u && !u.disabled && userStatus(u) === "approved";
+// Every logged-in account (buyer or reseller) has a wallet: top up, pay orders from balance.
+// Reseller-only extras (2+ price, API) still check isReseller.
+const hasWallet = (u) => !!u && !u.disabled;
 const APP_TYPES = { website: "Website / online store", bot: "Telegram / WhatsApp bot", other: "Facebook page / group / other" };
 
 function cleanStoreLink(raw, type) {
@@ -938,7 +941,7 @@ async function createOrder(req, res) {
     trx: str(body.trx, 60),
   };
   const useBalance = payment.method === "Balance";
-  if (useBalance && !reseller) return send(res, 403, { error: "Paying from balance is for approved resellers." });
+  if (useBalance && !hasWallet(user)) return send(res, 403, { error: "This account can't pay from balance." });
   if (!useBalance && !SITE.payments.includes(payment.method)) return send(res, 400, { error: "Choose a payment method." });
   const info = (SITE.paymentInfo || {})[payment.method] || {};
   if (!useBalance && !info.redirect && !payment.trx) return send(res, 400, { error: "Transaction ID is required." });
@@ -1208,7 +1211,7 @@ setInterval(sweepUnpaid, 60_000).unref();
 function walletInfo(req, res) {
   const u = sessionUser(req);
   if (!u) return send(res, 401, { error: "Please log in." });
-  if (!isReseller(u)) return send(res, 403, { error: "Your reseller application is not approved yet." });
+  if (!hasWallet(u)) return send(res, 403, { error: "This account can't use the wallet." });
   const orders = loadOrders().filter((o) => o.customer.username === u.username);
   send(res, 200, {
     balance: u.balance || 0,
@@ -1225,7 +1228,7 @@ function walletInfo(req, res) {
 async function createTopup(req, res) {
   const u = sessionUser(req);
   if (!u) return send(res, 401, { error: "Please log in." });
-  if (!isReseller(u)) return send(res, 403, { error: "Your reseller application is not approved yet." });
+  if (!hasWallet(u)) return send(res, 403, { error: "This account can't use the wallet." });
   const body = await readBody(req, 3_000_000); // room for a payment screenshot
   const { SITE } = catalog();
   const amount = r2(Number(body.amount));
@@ -1269,7 +1272,7 @@ async function cryptomusWebhook(req, res) {
 async function userVerifyTopup(req, res, id) {
   const u = sessionUser(req);
   if (!u) return send(res, 401, { error: "Please log in." });
-  if (!isReseller(u)) return send(res, 403, { error: "Your reseller application is not approved yet." });
+  if (!hasWallet(u)) return send(res, 403, { error: "This account can't use the wallet." });
   const t = loadTopups().find((x) => x.id === id && x.username === u.username);
   if (!t) return send(res, 404, { error: "Top-up not found." });
   if (!t.payment.auto || t.status !== "pending") return send(res, 200, t);
