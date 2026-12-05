@@ -1217,7 +1217,8 @@ function initAdmin() {
           <td><b>${esc(t.username)}</b></td>
           <td><b>${money(t.amount)}</b>${t.payment.auto ? `<br><span class="muted small">${esc(t.payment.amountUsdt)} USDT</span>` : ""}</td>
           <td>${esc(t.payment.method)}<br><span class="muted small">TrxID ${esc(t.payment.trx)}${t.payment.sender ? " · from " + esc(t.payment.sender) : ""}</span>${t.payment.proof ? `<br><button type="button" class="link-btn" data-proof="${esc(t.payment.proof)}">View screenshot</button>` : ""}
-            ${t.payment.verifyNote ? `<br><span class="muted small">${esc(t.payment.verifyNote)}</span>` : ""}</td>
+            ${t.payment.verifyNote ? `<br><span class="muted small">${esc(t.payment.verifyNote)}</span>` : ""}
+            ${t.payment.verifyError ? `<br><span class="small text-danger">Reason: ${esc(t.payment.verifyError)}</span>` : ""}</td>
           <td><span class="status ${t.status === "completed" ? "s-delivered" : t.status === "rejected" ? "s-cancelled" : "s-pending"}">${t.status}</span>${t.completedBy ? `<br><span class="muted small">by ${esc(t.completedBy)}</span>` : ""}</td>
           <td class="tu-actions">${t.status === "pending" ? `
             ${t.payment.auto ? `<button class="btn btn-outline" data-act="verify">Check payment</button>` : ""}
@@ -1546,6 +1547,7 @@ function initAdmin() {
               ${o.payment.auto ? `
                 <p>${o.payment.verified ? '<span class="status s-delivered">Auto-verified</span>' : '<span class="status s-pending">Not verified</span>'}</p>
                 ${o.payment.verifyNote ? `<p class="muted small">${esc(o.payment.verifyNote)}</p>` : ""}
+                ${o.payment.verifyError ? `<p class="small text-danger">Reason: ${esc(o.payment.verifyError)}</p>` : ""}
                 ${o.payment.verified ? "" : '<button class="btn btn-outline ao-verify">Check payment now</button>'}` : ""}
             </div>
             <div>

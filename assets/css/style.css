@@ -50,6 +50,7 @@ h1, h2, h3, h4 { color: var(--ink); line-height: 1.2; letter-spacing: -.02em; }
 .btn-primary:disabled { background: #94a3b8; cursor: not-allowed; }
 .btn-ghost { background: rgba(255,255,255,.14); color: #fff; border-color: rgba(255,255,255,.3); }
 .btn-ghost:hover { background: rgba(255,255,255,.24); }
+.text-danger { color: #d93025; }
 .btn-light { background: #fff; color: var(--primary); }
 .btn-light:hover { background: var(--primary-50); }
 .btn-outline { background: #fff; border-color: var(--line); color: var(--ink); }

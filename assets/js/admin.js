@@ -526,6 +526,8 @@ async function adminSettings({ el, api, reload }) {
           </div>`;
         }).join("")}
         <p class="muted small">API keys for automatic checking are set in the server's <code>.env</code> file, not here.</p>
+        <button type="button" class="btn btn-outline" id="pay-check">Test Binance / Bybit connection</button>
+        <div id="pay-check-out" class="small"></div>
       </div>
       <div class="card panel">
         <h3>Resellers</h3>
@@ -545,6 +547,19 @@ async function adminSettings({ el, api, reload }) {
         <button class="btn btn-primary" id="set-save">Save settings</button>
       </div>
     </form>`;
+
+  $("#pay-check", el).addEventListener("click", async (e) => {
+    const out = $("#pay-check-out", el);
+    e.target.disabled = true;
+    out.textContent = "Checking…";
+    const d = await api("/api/admin/payments/check").then((r) => r.json()).catch(() => ({}));
+    e.target.disabled = false;
+    const block = (name, x) => !x ? "" : !x.ok
+      ? `<p><b>${name}:</b> <span class="text-danger">${esc(x.error)}</span></p>`
+      : `<p><b>${name}:</b> connected — ${x.rows.length ? `latest incoming (last 7 days):` : "no incoming payments in the last 7 days."}</p>
+         ${x.rows.length ? `<ul>${x.rows.map((r) => `<li>${esc(Number(r.amount).toFixed(2))} ${esc(r.coin)} · ${esc(r.kind)} · ${r.done ? "done" : "not finished"} · ${esc(new Date(r.time).toLocaleString())}</li>`).join("")}</ul>` : ""}`;
+    out.innerHTML = block("Bybit", d.bybit) + block("Binance Pay", d.binance) || "Could not check.";
+  });
 
   $("#set-form", el).addEventListener("submit", async (e) => {
     e.preventDefault();

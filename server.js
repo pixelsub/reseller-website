@@ -80,21 +80,40 @@ function trxUsed(trx, exceptId, onlyVerified = false) {
 const BYBIT_BASE = process.env.BYBIT_API_BASE || "https://api.bybit.com";
 let bybitCache = { at: 0, data: null };
 
+async function bybitGet(pathname, query) {
+  const key = process.env.BYBIT_API_KEY, secret = process.env.BYBIT_API_SECRET;
+  const ts = String(Date.now()), recv = "10000";
+  const sign = crypto.createHmac("sha256", secret).update(ts + key + recv + query).digest("hex");
+  const r = await fetch(`${BYBIT_BASE}${pathname}?${query}`, {
+    headers: { "X-BAPI-API-KEY": key, "X-BAPI-TIMESTAMP": ts, "X-BAPI-RECV-WINDOW": recv, "X-BAPI-SIGN": sign },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const json = await r.json().catch(() => ({}));
+  if (!r.ok || json.retCode !== 0) throw new Error(`Bybit API error: ${json.retMsg || r.status}${json.retCode ? ` (code ${json.retCode})` : ""}`);
+  return (json.result && json.result.rows) || [];
+}
+const msTime = (t) => { const n = Number(t); return n > 0 && n < 1e12 ? n * 1000 : n; }; // seconds or ms
+
+// Incoming Bybit deposits, newest first, as { id, txID, coin, amount, status (2 = done), createdTime (ms), kind }.
+// "internal" = sent to your UID / email / phone from another Bybit account (what customers normally do);
+// "onchain" = sent from outside Bybit to your deposit address.
 async function bybitDeposits() {
   const key = process.env.BYBIT_API_KEY, secret = process.env.BYBIT_API_SECRET;
   if (!key || !secret) throw new Error("Bybit API is not configured on the server.");
   if (bybitCache.data && Date.now() - bybitCache.at < 10_000) return bybitCache.data;
   const now = Date.now();
   const query = `startTime=${now - 7 * 24 * 3600_000}&endTime=${now}&limit=50`;
-  const ts = String(now), recv = "10000";
-  const sign = crypto.createHmac("sha256", secret).update(ts + key + recv + query).digest("hex");
-  const r = await fetch(`${BYBIT_BASE}/v5/asset/deposit/query-internal-record?${query}`, {
-    headers: { "X-BAPI-API-KEY": key, "X-BAPI-TIMESTAMP": ts, "X-BAPI-RECV-WINDOW": recv, "X-BAPI-SIGN": sign },
-    signal: AbortSignal.timeout(10_000),
-  });
-  const json = await r.json().catch(() => ({}));
-  if (!r.ok || json.retCode !== 0) throw new Error(`Bybit API error: ${json.retMsg || r.status}`);
-  bybitCache = { at: Date.now(), data: (json.result && json.result.rows) || [] };
+  const internal = (await bybitGet("/v5/asset/deposit/query-internal-record", query))
+    .map((x) => ({ ...x, createdTime: msTime(x.createdTime), kind: "internal" }));
+  let onchain = [];
+  try {
+    onchain = (await bybitGet("/v5/asset/deposit/query-record", query)).map((x) => ({
+      id: x.id || x.txID, txID: x.txID, coin: x.coin, amount: x.amount, kind: "onchain",
+      status: Number(x.status) === 3 ? 2 : Number(x.status) === 4 ? 3 : 1, // on-chain: 3 = success, 4 = failed
+      createdTime: msTime(x.successAt || x.blockTime || x.createdTime),
+    }));
+  } catch (e) { console.error("Bybit on-chain deposits:", e.message); }
+  bybitCache = { at: Date.now(), data: [...internal, ...onchain].sort((a, b) => b.createdTime - a.createdTime) };
   return bybitCache.data;
 }
 
@@ -286,6 +305,23 @@ async function findPaymentByAmount(e) {
   return tx ? { id: String(tx.transactionId || tx.orderId), amount: usdtReceived(tx) } : null;
 }
 
+// Admin: what the server can see right now from Binance Pay and Bybit (or the API error).
+async function adminPaymentsCheck(res) {
+  clearPayCaches();
+  const out = {};
+  try {
+    out.bybit = { ok: true, rows: (await bybitDeposits()).slice(0, 15).map((x) => ({
+      kind: x.kind, coin: x.coin, amount: Number(x.amount), done: Number(x.status) === 2,
+      time: new Date(Number(x.createdTime)).toISOString(), id: String(x.txID || x.id || "") })) };
+  } catch (e) { out.bybit = { ok: false, error: e.message }; }
+  try {
+    out.binance = { ok: true, rows: (await binancePayHistory()).slice(0, 15).map((t) => ({
+      kind: "pay", coin: t.currency, amount: usdtReceived(t), done: true,
+      time: new Date(Number(t.transactionTime)).toISOString(), id: String(t.transactionId || t.orderId || "") })) };
+  } catch (e) { out.binance = { ok: false, error: e.message }; }
+  send(res, 200, out);
+}
+
 /* ---------- Payment verification (all providers) ---------- */
 const PROVIDER_NAME = { binance: "Binance", bybit: "Bybit", cryptomus: "Cryptomus", eps: "EPS" };
 const clearPayCaches = () => { payCache.at = 0; bybitCache.at = 0; };
@@ -365,10 +401,12 @@ async function tryVerify(order) {
   try {
     const res = await verifyPayment(order);
     order.payment.verifyNote = res.note;
+    delete order.payment.verifyError;
     return res;
   } catch (e) {
     console.error("Payment verify:", e.message);
     order.payment.verifyNote = "Automatic check unavailable right now — the admin will verify manually.";
+    order.payment.verifyError = String(e.message || e).slice(0, 300); // the real reason, shown to the admin only
     return { ok: false, note: order.payment.verifyNote };
   } finally {
     order.payment.lastCheck = Date.now();
@@ -560,6 +598,7 @@ function saveOrders(orders) {
 // waitingAdmin = paid, but delivery is stuck (e.g. supplier problem) until the admin sorts it out.
 const publicOrder = (o, keepToken = false) => {
   const { token, ...rest } = o;
+  if (rest.payment && rest.payment.verifyError) { const { verifyError, ...pay } = rest.payment; rest.payment = pay; }
   const waitingAdmin = o.status === "processing" && o.items.some((i) => !i.delivered && i.supplierError);
   const expiresAt = o.status === "pending" && !o.payment.verified ? new Date(Date.parse(o.createdAt) + ORDER_TTL).toISOString() : null;
   return {
@@ -1390,7 +1429,8 @@ function walletInfo(req, res) {
   send(res, 200, {
     balance: u.balance || 0,
     ledger: readJson(ledgerFile, []).filter((x) => x.username === u.username).slice(0, 200),
-    topups: loadTopups().filter((x) => x.username === u.username).slice(0, 100),
+    topups: loadTopups().filter((x) => x.username === u.username).slice(0, 100)
+      .map((x) => (x.payment && x.payment.verifyError ? { ...x, payment: { ...x.payment, verifyError: undefined } } : x)),
     stats: {
       orders: orders.length,
       spent: r2(orders.filter((o) => o.status !== "cancelled").reduce((a, o) => a + o.total, 0)),
@@ -2090,6 +2130,7 @@ async function api(req, res, url) {
     if (route === "GET admin/topups") return send(res, 200, loadTopups());
     if (req.method === "GET" && parts[2] === "proofs" && parts.length === 4) return adminProof(res, parts[3]);
 
+    if (route === "GET admin/payments/check") return adminPaymentsCheck(res);
     if (route === "GET admin/health") return send(res, 200, { dataDir: storeDir, dataAtRisk });
     if (route === "GET admin/catalog") { await refreshSupplier(30_000); return send(res, 200, liveCatalog()); }
     if (route === "GET admin/supplier") return adminSupplier(req, res);
