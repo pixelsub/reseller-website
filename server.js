@@ -1822,7 +1822,7 @@ async function adminSaveSettings(req, res) {
   if (S.topupMin > S.topupMax) return send(res, 400, { error: "Minimum top-up can't be more than the maximum." });
   if (s.bdtRate !== undefined && s.bdtRate !== "") {
     const n = Number(s.bdtRate);
-    if (!(n >= 1 && n <= 1000)) return send(res, 400, { error: "USD → BDT rate must be between 1 and 1000 (e.g. 127)." });
+    if (!(n >= 1 && n <= 1000)) return send(res, 400, { error: "USD → BDT rate must be between 1 and 1000 (e.g. 128)." });
     set("bdtRate", r2(n));
   }
   if (s.payments !== undefined) {

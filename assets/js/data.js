@@ -27,7 +27,7 @@ const SITE = {
   payments: ["Binance Pay", "Bybit", "Cryptomus"],
   topupMin: 1,                      // reseller "Add balance" limits ($)
   topupMax: 1000,
-  bdtRate: 127,                     // taka per $1 for EPS ($1 = ৳127; change it any time in admin Settings)
+  bdtRate: 128,                     // taka per $1 for EPS ($1 = ৳128; change it any time in admin Settings)
   // Payment methods. Prices are in USD and paid 1:1 in USDT.
   //   provider "binance" / "bybit": customer sends an exact USDT amount (unique per order) to the ID below -> matched by amount via API
   //   provider "cryptomus": customer is sent to a Cryptomus invoice page and can pay with any crypto -> confirmed by webhook
