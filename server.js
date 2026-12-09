@@ -1820,6 +1820,48 @@ async function adminSaveProduct(req, res) {
   send(res, 200, { ok: true, product });
 }
 
+// Moves every plan of product `from` into product `into` (one product page with all plans), then removes `from`.
+// Unsold stock and open orders follow their plan to its new key. A plan whose package/duration already exists
+// in `into` gets its package name from the old product so nothing is lost or overwritten.
+async function adminMergeProduct(req, res) {
+  const body = await readBody(req);
+  const cat = JSON.parse(JSON.stringify(catalog()));
+  const from = cat.PRODUCTS.find((x) => x.slug === body.from), into = cat.PRODUCTS.find((x) => x.slug === body.into);
+  if (!from || !into) return send(res, 404, { error: "Product not found." });
+  if (from === into) return send(res, 400, { error: "Choose a different product to merge into." });
+  if (into.variants.length + from.variants.length > 30) return send(res, 400, { error: "A product can have at most 30 plans." });
+  const stock = loadStock(), moved = {};
+  // What tells the old product apart: "Team" when merging "CapCut Pro Team" into "CapCut Pro", else its whole name
+  const label = (from.name.toLowerCase().startsWith(into.name.toLowerCase()) && from.name.slice(into.name.length).replace(/^[\s–—:|-]+/, "").trim()) || from.name;
+  for (const v of from.variants) {
+    const oldKey = planKey(from.slug, v);
+    const taken = (x) => into.variants.some((w) => w.pkg === x.pkg && w.duration === x.duration);
+    // "Standard" says nothing next to the other plans -> "Team"; a plan name both products use -> "Individual (Team)"
+    if (v.pkg === "Standard") v.pkg = label.slice(0, 50);
+    if (taken(v)) v.pkg = `${v.pkg} (${label})`.slice(0, 50);
+    while (taken(v)) v.duration += " ·";
+    into.variants.push(v);
+    const newKey = planKey(into.slug, v);
+    moved[oldKey] = newKey;
+    if (stock[oldKey]) { stock[newKey] = (stock[newKey] || []).concat(stock[oldKey]); delete stock[oldKey]; }
+  }
+  into.sold = (into.sold || 0) + (from.sold || 0);
+  if (!into.image && from.image) into.image = from.image;
+  cat.PRODUCTS.splice(cat.PRODUCTS.indexOf(from), 1);
+  saveCatalog(cat);
+  saveStock(stock);
+  // Open orders still waiting for accounts: point their items at the plan's new key
+  const orders = loadOrders();
+  let changed = false;
+  for (const o of orders) {
+    if (o.status !== "pending" && o.status !== "processing") continue;
+    for (const it of o.items) if (!it.delivered && moved[it.key]) { it.key = moved[it.key]; it.slug = into.slug; changed = true; }
+  }
+  if (changed) saveOrders(orders);
+  console.log(`Merged product ${from.slug} into ${into.slug} (${from.variants.length} plan(s))`);
+  send(res, 200, { ok: true, moved: from.variants.length, into: into.slug });
+}
+
 // Hide a product from the shop (and the reseller API) without deleting it, or show it again
 async function adminHideProduct(req, res) {
   const body = await readBody(req);
@@ -2114,8 +2156,17 @@ function pxImportInto(cat, picked, categoryOf, group) {
     }
     title = title.replace(/[–—-]\s*$/g, "").replace(/\s{2,}/g, " ").replace(/\s+[–—-]\s+/g, " ").trim() || s.name;
     if (!duration) duration = "Standard";
-    const name = group || title;
-    const slug = slugify(name);
+    // A product whose name starts the title ("CapCut Pro" for "CapCut Pro Team 1 Month") gets this as one more plan;
+    // what is left of the title ("Team") becomes the package name
+    const low = title.toLowerCase();
+    const same = group ? null : cat.PRODUCTS.filter((x) => x.name.length >= 3 && low.startsWith(x.name.toLowerCase()))
+      .sort((a, b) => b.name.length - a.name.length)[0];
+    if (same) {
+      const rest = title.slice(same.name.length).replace(/^[\s–—:|-]+/, "").trim();
+      if (rest && !pm) pkg = rest.slice(0, 50);
+    }
+    const name = same ? same.name : group || title;
+    const slug = same ? same.slug : slugify(name);
     let p = cat.PRODUCTS.find((x) => x.slug === slug);
     if (!p) {
       p = { slug, name, category: categoryOf(s), icon: name.slice(0, 1).toUpperCase(), color: "#2563eb", short: `${name} — instant delivery.`,
@@ -2206,6 +2257,7 @@ async function api(req, res, url) {
     if (route === "POST admin/products/save") return adminSaveProduct(req, res);
     if (route === "POST admin/products/delete") return adminDeleteProduct(req, res);
     if (route === "POST admin/products/hide") return adminHideProduct(req, res);
+    if (route === "POST admin/products/merge") return adminMergeProduct(req, res);
     if (route === "POST admin/settings") return adminSaveSettings(req, res);
     if (route === "POST admin/upload") return adminUpload(req, res);
     if (route === "GET admin/accounting") return send(res, 200, accounting(url.searchParams.get("from"), url.searchParams.get("to")));

@@ -232,7 +232,7 @@ return `<tr data-slug="${esc(p.slug)}"${p.hidden ? ' style="opacity:.55"' : ""}>
             <td><b>${range(p.variants.map((v) => v.price))}</b></td>
             <td>${range(p.variants.map((v) => v.bulkPrice))}</td>
             <td><b class="${stock ? "" : "bal-short"}">${stock}</b></td>
-            <td class="tu-actions"><button class="btn btn-outline" data-edit>Edit</button> <button class="btn btn-outline" data-hidep title="${p.hidden ? "Show this product in the shop again" : "Hide from the shop without deleting"}">${p.hidden ? "Unhide" : "Hide"}</button> <button class="icon-btn" data-delp aria-label="Delete">${ICON.trash}</button></td>
+            <td class="tu-actions"><button class="btn btn-outline" data-edit>Edit</button> <button class="btn btn-outline" data-mergep title="Move this product's plans into another product (one page with all plans)">Merge</button> <button class="btn btn-outline" data-hidep title="${p.hidden ? "Show this product in the shop again" : "Hide from the shop without deleting"}">${p.hidden ? "Unhide" : "Hide"}</button> <button class="icon-btn" data-delp aria-label="Delete">${ICON.trash}</button></td>
           </tr>`;
         }).join("") || `<tr><td colspan="9" class="muted">No products found.</td></tr>`}</tbody>
       </table>
@@ -244,6 +244,23 @@ return `<tr data-slug="${esc(p.slug)}"${p.hidden ? ' style="opacity:.55"' : ""}>
   $("#p-cat", el).addEventListener("change", (e) => { prodState.cat = e.target.value; adminProducts(ctx); });
   $("#p-add", el).addEventListener("click", () => { prodState.editing = ""; adminProducts(ctx); });
   $$("[data-edit]", el).forEach((b) => b.addEventListener("click", () => { prodState.editing = b.closest("tr").dataset.slug; adminProducts(ctx); }));
+  // Merge: pick the product to move this one's plans into, right in the row
+  $$("[data-mergep]", el).forEach((b) => b.addEventListener("click", () => {
+    const cell = b.closest("td"), slug = b.closest("tr").dataset.slug, p = cat.PRODUCTS.find((x) => x.slug === slug);
+    const others = cat.PRODUCTS.filter((x) => x.slug !== slug).sort((a, c) => a.name.localeCompare(c.name));
+    cell.innerHTML = `<select data-into aria-label="Merge into"><option value="">Move ${p.variants.length} plan(s) into…</option>${others.map((x) => `<option value="${esc(x.slug)}">${esc(x.name)}</option>`).join("")}</select>
+      <button class="btn btn-primary" data-domerge>Merge</button> <button class="btn btn-outline" data-cancel>Cancel</button>`;
+    $("[data-cancel]", cell).addEventListener("click", () => adminProducts(ctx));
+    $("[data-domerge]", cell).addEventListener("click", async (e) => {
+      const into = $("[data-into]", cell).value, target = cat.PRODUCTS.find((x) => x.slug === into);
+      if (!target) return toast("Choose the product to merge into");
+      if (!confirm(`Move all ${p.variants.length} plan(s) of "${p.name}" into "${target.name}"?\n"${p.name}" will be removed; its stock moves with its plans.`)) return;
+      e.target.disabled = true;
+      const { ok, data } = await jsonPost(api, "/api/admin/products/merge", { from: slug, into });
+      toast(ok ? `${data.moved} plan(s) moved into ${esc(target.name)}` : esc(data.error || "Failed"));
+      adminProducts(ctx);
+    });
+  }));
   $$("[data-hidep]", el).forEach((b) => b.addEventListener("click", async () => {
     const slug = b.closest("tr").dataset.slug, p = cat.PRODUCTS.find((x) => x.slug === slug);
     b.disabled = true;
