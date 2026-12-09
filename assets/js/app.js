@@ -143,6 +143,25 @@ async function copyText(text, el) {
 
 /* Payment fields shared by checkout and "Add balance".
    allowBalance adds "Balance" as the first option (any logged-in account paying from its wallet). */
+// "We accept" on the home page: what customers can actually pay with, from the payment methods switched on.
+// EPS is one gateway but covers card, bKash, Nagad and Bangladeshi bank transfer, so it is shown as those.
+function acceptedPayments() {
+  const on = (p) => SITE.payments.some((x) => x.toLowerCase().includes(p));
+  const svg = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const list = [];
+  if (on("binance")) list.push({ name: "Binance", img: "assets/img/binance.png" });
+  if (on("bybit")) list.push({ name: "Bybit", img: "assets/img/bybit.png" });
+  if (on("cryptomus")) list.push({ name: "Crypto", img: "assets/img/usdt.png" });
+  if (on("eps")) list.push(
+    { name: "Card", bg: "#1e3a8a", icon: svg('<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/>') },
+    { name: "bKash", bg: "#e2136e", badge: "b" },
+    { name: "Nagad", bg: "#f6921e", badge: "N" },
+    { name: "BD Bank", bg: "#15803d", icon: svg('<path d="M3 10 12 4l9 6M5 10v8M9 10v8M15 10v8M19 10v8M3 20h18"/>') });
+  // Anything else the admin switched on (e.g. a new method) still shows by its own name
+  for (const p of SITE.payments) if (!/binance|bybit|cryptomus|eps/i.test(p)) list.push({ name: p, bg: "var(--primary)", badge: esc(p.slice(0, 1).toUpperCase()) });
+  return list;
+}
+
 // Big tap-to-choose buttons; the hidden <select name="pay"> keeps the chosen method for the form
 const PAY_LOOK = {
   binance:   { img: "assets/img/binance.png", sub: "USDT · Binance Pay ID" },
@@ -630,7 +649,8 @@ function initHome() {
   render();
 
   // Payments
-  $("#pay-list").innerHTML = SITE.payments.map((p) => `<span class="pay">${esc(p)}</span>`).join("");
+  $("#pay-list").innerHTML = acceptedPayments().map(({ name, img, badge, bg, icon }) =>
+    `<span class="accept-item"><span class="accept-logo" style="${bg ? `background:${bg}` : ""}">${img ? `<img src="${img}" alt="" loading="lazy">` : icon || `<b>${badge}</b>`}</span>${esc(name)}</span>`).join("");
 
   // FAQ
   $$(".faq-item button").forEach((b) => b.addEventListener("click", () => {
