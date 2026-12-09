@@ -796,16 +796,50 @@ function completeTopup(id, by) {
   return t;
 }
 
-async function verifyTopup(id) {
+// A top-up that expired unpaid (20 minutes) can still be completed if its payment shows up late
+const isExpiredTopup = (t) => t && t.status === "cancelled" && t.expired;
+function reopenTopup(id) {
+  const topups = loadTopups();
+  const t = topups.find((x) => x.id === id);
+  if (!isExpiredTopup(t)) return;
+  t.status = "pending";
+  delete t.expired; delete t.cancelledAt; delete t.note;
+  saveTopups(topups);
+}
+
+// reopen: a late payment on a top-up that expired unpaid still counts (EPS return, Cryptomus webhook, exact-amount check)
+async function verifyTopup(id, { reopen = false } = {}) {
   const t = loadTopups().find((x) => x.id === id);
-  if (!t || !t.payment.auto || t.status !== "pending") return t;
+  if (!t || !t.payment.auto || !(t.status === "pending" || (reopen && isExpiredTopup(t)))) return t;
   await tryVerify(t);
   // Re-read after the await and save only this top-up's payment info
   const topups = loadTopups();
   const cur = topups.find((x) => x.id === id);
   cur.payment = t.payment;
   saveTopups(topups);
-  if (t.payment.verified && cur.status === "pending") return completeTopup(id, t.payment.provider);
+  if (t.payment.verified && reopen && isExpiredTopup(cur)) reopenTopup(id);
+  if (t.payment.verified) return completeTopup(id, t.payment.provider);
+  return cur;
+}
+
+// Cancels a top-up that is still unpaid 20 minutes after it was made (one last payment check first)
+const TOPUP_TTL = 20 * 60_000;
+async function expireTopup(id) {
+  let t = loadTopups().find((x) => x.id === id);
+  if (!t || t.status !== "pending") return t;
+  if (t.payment.auto) {
+    t = await verifyTopup(id);
+    if (!t || t.status !== "pending" || t.payment.inProgress) return t; // paid, or Cryptomus still confirming
+  }
+  const topups = loadTopups();
+  const cur = topups.find((x) => x.id === id);
+  if (!cur || cur.status !== "pending") return cur;
+  cur.status = "cancelled";
+  cur.expired = true;
+  cur.cancelledAt = new Date().toISOString();
+  cur.note = "Expired — payment was not received within 20 minutes.";
+  saveTopups(topups);
+  console.log(`Top-up ${id} expired unpaid`);
   return cur;
 }
 
@@ -1411,9 +1445,16 @@ async function sweepUnpaid() {
         else if (o.payment.auto && Date.now() - (o.payment.lastCheck || 0) >= 55_000) await verifyOrder(o.id);
       } catch (e) { console.error(`Unpaid order check ${o.id}:`, e.message); }
     }
-    // Balance top-ups paid by exact amount (Binance / Bybit): look for the payment every minute for a day
-    for (const t of loadTopups().filter((x) => x.status === "pending" && x.payment.matchByAmount && Date.now() - Date.parse(x.createdAt) < 24 * 3600_000)) {
-      try { if (Date.now() - (t.payment.lastCheck || 0) >= 55_000) await verifyTopup(t.id); }
+    // Balance top-ups: cancel those still unpaid after 20 minutes, re-check automatic ones every minute
+    for (const t of loadTopups().filter((x) => x.status === "pending")) {
+      try {
+        if (Date.now() - Date.parse(t.createdAt) >= TOPUP_TTL) await expireTopup(t.id);
+        else if (t.payment.auto && Date.now() - (t.payment.lastCheck || 0) >= 55_000) await verifyTopup(t.id);
+      } catch (e) { console.error(`Top-up check ${t.id}:`, e.message); }
+    }
+    // Exact-amount top-ups (Binance / Bybit) that expired: the amount stays reserved, so a late payment still finds them
+    for (const t of loadTopups().filter((x) => isExpiredTopup(x) && x.payment.matchByAmount && Date.now() - Date.parse(x.createdAt) < AMOUNT_HOLD)) {
+      try { if (Date.now() - (t.payment.lastCheck || 0) >= 5 * 60_000) await verifyTopup(t.id, { reopen: true }); }
       catch (e) { console.error(`Top-up check ${t.id}:`, e.message); }
     }
   } finally { unpaidSweepRunning = false; }
@@ -1493,7 +1534,7 @@ async function epsReturn(req, res, url) {
   if (Date.now() - last > 5_000) {
     epsReturnSeen.set(id, Date.now());
     try {
-      if (isTopup) { if (e.status === "pending") await verifyTopup(id); }
+      if (isTopup) { if (e.status === "pending" || isExpiredTopup(e)) await verifyTopup(id, { reopen: true }); }
       else if (e.status === "pending" || (e.status === "cancelled" && e.expired)) await verifyOrder(id, { reopen: true });
     } catch (err) { console.error(`EPS return ${id}:`, err.message); }
   }
@@ -1507,7 +1548,7 @@ async function cryptomusWebhook(req, res) {
   const data = await readBody(req);
   if (!cryptomusWebhookValid(data)) return send(res, 401, { error: "Bad signature" });
   const id = String(data.order_id || "");
-  if (id.startsWith("TU")) await verifyTopup(id);
+  if (id.startsWith("TU")) await verifyTopup(id, { reopen: true });
   else if (loadOrders().some((o) => o.id === id && (o.status === "pending" || (o.status === "cancelled" && o.expired)))) await verifyOrder(id, { reopen: true });
   send(res, 200, { ok: true });
 }
@@ -2196,8 +2237,11 @@ async function api(req, res, url) {
       const body = await readBody(req);
       const t = loadTopups().find((x) => x.id === parts[3]);
       if (!t) return send(res, 404, { error: "Top-up not found." });
-      if (t.status !== "pending") return send(res, 400, { error: `Already ${t.status}.` });
-      if (body.action === "approve") return send(res, 200, completeTopup(t.id, "admin"));
+      // An expired top-up can still be approved / re-checked (the buyer may have paid late)
+      if (t.status !== "pending" && !(isExpiredTopup(t) && ["approve", "verify"].includes(body.action))) return send(res, 400, { error: `Already ${t.status}.` });
+      if (body.action === "approve" && isExpiredTopup(t) && t.payment.trx && trxUsed(t.payment.trx, t.id)) return send(res, 400, { error: "This Transaction ID was already used by another request." });
+      if (body.action === "approve") { reopenTopup(t.id); return send(res, 200, completeTopup(t.id, "admin")); }
+      if (body.action === "verify" && isExpiredTopup(t)) { clearPayCaches(); return send(res, 200, await verifyTopup(t.id, { reopen: true })); }
       if (body.action === "verify") { clearPayCaches(); return send(res, 200, await verifyTopup(t.id)); }
       if (body.action === "reject") {
         const topups = loadTopups();

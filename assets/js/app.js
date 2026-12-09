@@ -1219,11 +1219,13 @@ function initAdmin() {
           <td>${esc(t.payment.method)}<br><span class="muted small">TrxID ${esc(t.payment.trx)}${t.payment.sender ? " · from " + esc(t.payment.sender) : ""}</span>${t.payment.proof ? `<br><button type="button" class="link-btn" data-proof="${esc(t.payment.proof)}">View screenshot</button>` : ""}
             ${t.payment.verifyNote ? `<br><span class="muted small">${esc(t.payment.verifyNote)}</span>` : ""}
             ${t.payment.verifyError ? `<br><span class="small text-danger">Reason: ${esc(t.payment.verifyError)}</span>` : ""}</td>
-          <td><span class="status ${t.status === "completed" ? "s-delivered" : t.status === "rejected" ? "s-cancelled" : "s-pending"}">${t.status}</span>${t.completedBy ? `<br><span class="muted small">by ${esc(t.completedBy)}</span>` : ""}</td>
+          <td><span class="status ${t.status === "completed" ? "s-delivered" : t.status === "pending" ? "s-pending" : "s-cancelled"}">${t.expired ? "expired" : t.status}</span>${t.completedBy ? `<br><span class="muted small">by ${esc(t.completedBy)}</span>` : ""}${t.expired ? `<br><span class="muted small">not paid in 20 min</span>` : ""}</td>
           <td class="tu-actions">${t.status === "pending" ? `
             ${t.payment.auto ? `<button class="btn btn-outline" data-act="verify">Check payment</button>` : ""}
             <button class="btn btn-primary" data-act="approve">Approve</button>
-            <button class="btn btn-outline" data-act="reject">Reject</button>` : ""}</td>
+            <button class="btn btn-outline" data-act="reject">Reject</button>` : t.expired ? `
+            ${t.payment.auto ? `<button class="btn btn-outline" data-act="verify">Check payment</button>` : ""}
+            <button class="btn btn-outline" data-act="approve">Approve anyway</button>` : ""}</td>
         </tr>`).join("")}</tbody></table></div>` : `<div class="empty card">No balance requests yet.</div>`);
     bindBar();
     $$("[data-act]", root).forEach((b) => b.addEventListener("click", async () => {
@@ -1801,9 +1803,10 @@ const walletTopupRows = (list) => list.map((t) => `
       <span class="muted small">${fmtDate(t.createdAt)}${t.payment.trx && t.payment.provider !== "cryptomus" && t.payment.provider !== "eps" ? ` · ID ${esc(t.payment.trx)}` : ""}</span>
       ${t.status === "pending" && t.payment.verifyNote && !t.payment.matchByAmount ? `<span class="small verify-inline">${esc(t.payment.verifyNote)}</span>` : ""}
       ${t.status === "pending" && t.payment.matchByAmount ? exactPayBox(t.payment.method, t.payment.amountUsdt) : ""}
-      ${t.status === "rejected" && t.note ? `<span class="small bal-short">${esc(t.note)}</span>` : ""}
+      ${t.status === "pending" ? `<span class="muted small">Cancelled automatically if payment isn't received by ${new Date(Date.parse(t.createdAt) + 20 * 60_000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>` : ""}
+      ${(t.status === "rejected" || t.status === "cancelled") && t.note ? `<span class="small bal-short">${esc(t.note)}</span>` : ""}
     </div>
-    <span class="status ${t.status === "completed" ? "s-delivered" : t.status === "rejected" ? "s-cancelled" : "s-pending"}">${TOPUP_LABEL[t.status]}</span>
+    <span class="status ${t.status === "completed" ? "s-delivered" : t.status === "pending" ? "s-pending" : "s-cancelled"}">${t.expired ? "Expired" : TOPUP_LABEL[t.status] || esc(t.status)}</span>
     ${t.status === "pending" && t.payment.auto ? `<span class="tu-actions">${t.payment.payUrl ? `<a class="btn btn-primary" href="${esc(t.payment.payUrl)}">Pay now</a> ` : ""}<button class="btn btn-outline" data-recheck="${esc(t.id)}">Check again</button></span>` : "<span></span>"}
   </div>`).join("");
 
