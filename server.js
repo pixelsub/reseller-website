@@ -2433,6 +2433,21 @@ function seoNoscript(base) {
   return `<noscript><nav aria-label="Products"><ul>${shopProducts(PRODUCTS).map((p) => `<li><a href="${base}/product.html?p=${encodeURIComponent(p.slug)}">${escAttr(p.name)}</a> — ${escAttr(p.short || p.category)}</li>`).join("")}</ul></nav></noscript>`;
 }
 
+// Cache busting: every page links its own JS/CSS as file.js?v=<hash of the file>. A new deploy changes the hash,
+// so browsers and Cloudflare can never keep showing an old admin.js/app.js/style.css after an update.
+// (data.js is generated per request and already sent with no-cache, so it is left alone.)
+const assetHashes = new Map();
+function assetVersion(rel) {
+  if (!assetHashes.has(rel)) {
+    let v = "";
+    try { v = crypto.createHash("md5").update(fs.readFileSync(path.join(root, rel))).digest("hex").slice(0, 10); } catch { /* missing file */ }
+    assetHashes.set(rel, v);
+  }
+  return assetHashes.get(rel);
+}
+const versionAssets = (html) => html.replace(/((?:src|href)=")(assets\/(?:js|css)\/[\w.-]+\.(?:js|css))(")/g,
+  (m, a, rel, b) => (rel === "assets/js/data.js" || !assetVersion(rel) ? m : `${a}${rel}?v=${assetVersion(rel)}${b}`));
+
 function serveHtml(req, res, file, url) {
   fs.readFile(path.join(root, file), "utf8", (err, html) => {
     if (err) { res.writeHead(404); return res.end("Not found"); }
@@ -2443,7 +2458,7 @@ function serveHtml(req, res, file, url) {
       if (file === "index.html") html = html.replace('<header id="site-header"></header>', `<header id="site-header"></header>\n  ${seoNoscript(base)}`);
     }
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" });
-    res.end(html);
+    res.end(versionAssets(html));
   });
 }
 
@@ -2469,8 +2484,12 @@ function serveStatic(req, res, url) {
   if (!up && !file.startsWith(root + path.sep)) { res.writeHead(403); return res.end(); }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404); return res.end("Not found"); }
-    res.writeHead(200, { "Content-Type": types[path.extname(file).toLowerCase()] || "application/octet-stream" });
-    res.end(data);
+    const ext = path.extname(file).toLowerCase();
+    // Pages, scripts and styles are always re-checked, so an update shows up right away (see versionAssets)
+    const headers = { "Content-Type": types[ext] || "application/octet-stream" };
+    if ([".html", ".js", ".css"].includes(ext)) headers["Cache-Control"] = "no-cache";
+    res.writeHead(200, headers);
+    res.end(ext === ".html" ? versionAssets(data.toString("utf8")) : data);
   });
 }
 
