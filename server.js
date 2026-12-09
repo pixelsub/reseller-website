@@ -573,8 +573,17 @@ function liveCatalog() {
   };
 }
 
+// Products the shop shows: hidden ones left out, the ones with the most stock first
+// (the sort is stable, so products with the same stock keep the admin's order)
+function shopProducts(PRODUCTS) {
+  const stock = loadStock();
+  const total = (p) => p.variants.reduce((a, v) => a + (available(stock, p.slug, v) || 0), 0);
+  return PRODUCTS.filter((p) => !p.hidden).map((p) => [p, total(p)]).sort((a, b) => b[1] - a[1]).map(([p]) => p);
+}
+
 function publicDataJs() {
-  const { SITE, CATEGORIES, PRODUCTS } = liveCatalog();
+  const { SITE, CATEGORIES, PRODUCTS: all } = liveCatalog();
+  const PRODUCTS = shopProducts(all);
   // Never send cost prices, supplier links or supplier settings to the browser
   const products = PRODUCTS.map((p) => ({ ...p, variants: p.variants.map(({ cost, source, live, ...v }) => (source ? { ...v, auto: true } : v)) }));
   const site = Object.fromEntries(Object.entries(SITE).filter(([k]) => !k.startsWith("supplier") && k !== "pxSeen"));
@@ -1193,7 +1202,7 @@ async function createOrder(req, res) {
   const items = [];
   const stock = loadStock();
   for (const it of body.items) {
-    const p = PRODUCTS.find((x) => x.slug === it.slug);
+    const p = PRODUCTS.find((x) => x.slug === it.slug && !x.hidden); // hidden products can't be bought
     const r = priceLine(p, p && p.variants[it.vi], Number.parseInt(it.qty, 10), reseller, SITE, stock);
     if (r.error) return send(res, r.code || 400, { error: r.error });
     items.push(r.item);
@@ -1285,7 +1294,7 @@ const apiOrder = (o) => ({
 });
 function apiProducts(user) {
   const { SITE, PRODUCTS } = liveCatalog(), stock = loadStock();
-  return PRODUCTS.flatMap((p) => p.variants.map((v) => {
+  return shopProducts(PRODUCTS).flatMap((p) => p.variants.map((v) => {
     const bulk = v.bulkPrice != null && v.bulkPrice < v.price ? v.bulkPrice : null;
     // API orders always get the reseller (bulk) price, even for 1 piece
     return { product_id: apiPlanId(planKey(p.slug, v)), product: p.name, slug: p.slug, category: p.category, plan: v.pkg, duration: v.duration,
@@ -1303,7 +1312,7 @@ async function apiCreateOrder(req, res, user) {
   const pid = str(body.product_id, 40), qty = Number.parseInt(body.quantity ?? 1, 10);
   if (!pid) return send(res, 400, { error: "product_id is required (see GET /api/v1/products)." });
   if (!Number.isInteger(qty) || qty < 1 || qty > 100) return send(res, 400, { error: "quantity must be a whole number from 1 to 100." });
-  const find = () => { const { SITE, PRODUCTS } = liveCatalog(); for (const p of PRODUCTS) for (const v of p.variants) if (apiPlanId(planKey(p.slug, v)) === pid) return { SITE, p, v }; return null; };
+  const find = () => { const { SITE, PRODUCTS } = liveCatalog(); for (const p of PRODUCTS) if (!p.hidden) for (const v of p.variants) if (apiPlanId(planKey(p.slug, v)) === pid) return { SITE, p, v }; return null; };
   let hit = find();
   if (!hit) return send(res, 404, { error: "Unknown product_id." });
   if (hit.v.source) { await refreshSupplier(30_000); hit = find(); if (!hit) return send(res, 404, { error: "Unknown product_id." }); }
@@ -1775,7 +1784,7 @@ function cleanProduct(b, CATEGORIES) {
       slug, image: image || undefined, name, category: b.category,
       icon: str(b.icon, 3) || name.slice(0, 1).toUpperCase(), color,
       short: str(b.short, 300), sold: Math.max(0, Math.floor(Number(b.sold) || 0)),
-      isNew: !!b.isNew, popular: !!b.popular,
+      isNew: !!b.isNew, popular: !!b.popular, hidden: b.hidden ? true : undefined,
       terms: (Array.isArray(b.terms) ? b.terms : String(b.terms || "").split("\n")).map((t) => str(String(t), 200)).filter(Boolean).slice(0, 20),
       variants,
     },
@@ -1809,6 +1818,17 @@ async function adminSaveProduct(req, res) {
   if (idx >= 0) cat.PRODUCTS[idx] = product; else cat.PRODUCTS.push(product);
   saveCatalog(cat);
   send(res, 200, { ok: true, product });
+}
+
+// Hide a product from the shop (and the reseller API) without deleting it, or show it again
+async function adminHideProduct(req, res) {
+  const body = await readBody(req);
+  const cat = JSON.parse(JSON.stringify(catalog()));
+  const p = cat.PRODUCTS.find((x) => x.slug === body.slug);
+  if (!p) return send(res, 404, { error: "Product not found." });
+  if (body.hidden) p.hidden = true; else delete p.hidden;
+  saveCatalog(cat);
+  send(res, 200, { ok: true, hidden: !!p.hidden });
 }
 
 async function adminDeleteProduct(req, res) {
@@ -2185,6 +2205,7 @@ async function api(req, res, url) {
     }
     if (route === "POST admin/products/save") return adminSaveProduct(req, res);
     if (route === "POST admin/products/delete") return adminDeleteProduct(req, res);
+    if (route === "POST admin/products/hide") return adminHideProduct(req, res);
     if (route === "POST admin/settings") return adminSaveSettings(req, res);
     if (route === "POST admin/upload") return adminUpload(req, res);
     if (route === "GET admin/accounting") return send(res, 200, accounting(url.searchParams.get("from"), url.searchParams.get("to")));
@@ -2285,7 +2306,7 @@ function sitemapXml(base) {
     { loc: `${base}/`, pr: "1.0", cf: "daily" },
     { loc: `${base}/reseller.html`, pr: "0.7", cf: "weekly" },
     { loc: `${base}/landing.html`, pr: "0.6", cf: "weekly" },
-    ...PRODUCTS.map((p) => ({ loc: `${base}/product.html?p=${encodeURIComponent(p.slug)}`, pr: "0.8", cf: "daily" })),
+    ...PRODUCTS.filter((p) => !p.hidden).map((p) => ({ loc: `${base}/product.html?p=${encodeURIComponent(p.slug)}`, pr: "0.8", cf: "daily" })),
   ];
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
     urls.map((u) => `  <url><loc>${escAttr(u.loc)}</loc><lastmod>${day}</lastmod><changefreq>${u.cf}</changefreq><priority>${u.pr}</priority></url>`).join("\n") + `\n</urlset>\n`;
@@ -2293,7 +2314,8 @@ function sitemapXml(base) {
 
 // Returns the <head> tags (title/description/canonical/Open Graph/Twitter/JSON-LD) for a public page, or null.
 function seoHead(file, url, base) {
-  const { SITE, PRODUCTS } = liveCatalog();
+  const { SITE, PRODUCTS: all } = liveCatalog();
+  const PRODUCTS = shopProducts(all);
   const name = SITE.name || "PixelSub";
   const logo = absUrl(base, "assets/img/logo.png");
   const mk = ({ title, desc, canon, image, type = "website", extra = "" }) =>
@@ -2356,7 +2378,7 @@ function seoHead(file, url, base) {
 // Crawlable fallback: plain links to every product (the product grid itself is drawn by JavaScript)
 function seoNoscript(base) {
   const { PRODUCTS } = catalog();
-  return `<noscript><nav aria-label="Products"><ul>${PRODUCTS.map((p) => `<li><a href="${base}/product.html?p=${encodeURIComponent(p.slug)}">${escAttr(p.name)}</a> — ${escAttr(p.short || p.category)}</li>`).join("")}</ul></nav></noscript>`;
+  return `<noscript><nav aria-label="Products"><ul>${shopProducts(PRODUCTS).map((p) => `<li><a href="${base}/product.html?p=${encodeURIComponent(p.slug)}">${escAttr(p.name)}</a> — ${escAttr(p.short || p.category)}</li>`).join("")}</ul></nav></noscript>`;
 }
 
 function serveHtml(req, res, file, url) {

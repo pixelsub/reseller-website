@@ -20,7 +20,9 @@ const resellerCta = (next) => (!USER ? `<a href="login.html?mode=join&next=${enc
   : `<a href="account.html">${USER.status === "rejected" ? "Fix your reseller application" : "Your reseller application is under review"}</a>`);
 const unitPrice = (v, qty) => (isRes() && hasBulk(v) && qty >= SITE.bulkMinQty ? v.bulkPrice : v.price);
 const minPrice = (p) => Math.min(...p.variants.map((v) => (hasBulk(v) ? v.bulkPrice : v.price)));
-const totalStock = (p) => p.variants.reduce((a, v) => a + v.stock, 0);
+const totalStock = (p) => p.variants.reduce((a, v) => a + (v.stock || 0), 0);
+// Products with the most stock come first (stable sort: equal stock keeps the admin's order)
+const byStock = (a, b) => totalStock(b) - totalStock(a);
 const productHasBulk = (p) => p.variants.some(hasBulk);
 
 /* ---------- Cart (localStorage) ---------- */
@@ -618,7 +620,7 @@ function initHome() {
       (active === "Popular" || (active === "New" && p.isNew) || p.category === active) &&
       (!q || (p.name + " " + p.category + " " + p.short).toLowerCase().includes(q))
     );
-    if (active === "Popular") list.sort((a, b) => (b.sold || 0) - (a.sold || 0));
+    if (active === "Popular") list.sort((a, b) => byStock(a, b) || (b.sold || 0) - (a.sold || 0)); // most stock first, then best sellers
     grid.innerHTML = list.length ? list.map(productCard).join("") : `<div class="empty">No product found${q ? ` for “${esc(query)}”` : ""}.</div>`;
     count.textContent = `${list.length} product${list.length === 1 ? "" : "s"}${q ? ` matching “${query}”` : ""}`;
   };
@@ -2279,6 +2281,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (st.ok) {
       const counts = await st.json();
       for (const p of PRODUCTS) for (const v of p.variants) if (!v.manual) v.stock = counts[`${p.slug}|${v.pkg}|${v.duration}`] || 0;
+      PRODUCTS.sort(byStock); // most stock first, with the live numbers
     }
   } catch { /* offline or static hosting: continue as guest */ }
   renderHeader();

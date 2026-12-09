@@ -223,27 +223,34 @@ async function adminProducts(ctx) {
           const stock = p.variants.reduce((a, v) => a + (v.source || v.manual ? v.stock || 0 : stockOf[`${p.slug}|${v.pkg}|${v.duration}`] || 0), 0);
           const noCost = p.variants.some((v) => v.cost === null || v.cost === undefined);
           const linked = p.variants.some((v) => v.source);
-return `<tr data-slug="${esc(p.slug)}">
+return `<tr data-slug="${esc(p.slug)}"${p.hidden ? ' style="opacity:.55"' : ""}>
             <td>${productIcon(p, "sm")}</td>
-            <td><b>${esc(p.name)}</b>${p.isNew ? ' <span class="tag tag-new">New</span>' : ""}${linked ? ' <span class="tag tag-sup">🔗 PixelSub</span>' : ""}<br><span class="muted small">${esc(p.slug)}</span></td>
+            <td><b>${esc(p.name)}</b>${p.hidden ? ' <span class="status s-cancelled">Hidden</span>' : ""}${p.isNew ? ' <span class="tag tag-new">New</span>' : ""}${linked ? ' <span class="tag tag-sup">🔗 PixelSub</span>' : ""}<br><span class="muted small">${esc(p.slug)}</span></td>
             <td class="muted">${esc(p.category)}</td>
             <td>${p.variants.length}</td>
             <td class="${noCost ? "bal-short" : "muted"}">${noCost ? "missing" : range(p.variants.map((v) => v.cost))}</td>
             <td><b>${range(p.variants.map((v) => v.price))}</b></td>
             <td>${range(p.variants.map((v) => v.bulkPrice))}</td>
             <td><b class="${stock ? "" : "bal-short"}">${stock}</b></td>
-            <td class="tu-actions"><button class="btn btn-outline" data-edit>Edit</button> <button class="icon-btn" data-delp aria-label="Delete">${ICON.trash}</button></td>
+            <td class="tu-actions"><button class="btn btn-outline" data-edit>Edit</button> <button class="btn btn-outline" data-hidep title="${p.hidden ? "Show this product in the shop again" : "Hide from the shop without deleting"}">${p.hidden ? "Unhide" : "Hide"}</button> <button class="icon-btn" data-delp aria-label="Delete">${ICON.trash}</button></td>
           </tr>`;
         }).join("") || `<tr><td colspan="9" class="muted">No products found.</td></tr>`}</tbody>
       </table>
     </div>
-    <p class="muted small">${cat.PRODUCTS.length} product(s). Cost prices are only visible here and are never sent to customers.</p>`;
+    <p class="muted small">${cat.PRODUCTS.length} product(s)${cat.PRODUCTS.some((p) => p.hidden) ? ` · ${cat.PRODUCTS.filter((p) => p.hidden).length} hidden from the shop` : ""}. The shop shows products with the most stock first. Cost prices are only visible here and are never sent to customers.</p>`;
 
   const q$ = $("#p-q", el);
   q$.addEventListener("input", () => { prodState.q = q$.value; adminProducts(ctx).then(() => { const n = $("#p-q", el); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); });
   $("#p-cat", el).addEventListener("change", (e) => { prodState.cat = e.target.value; adminProducts(ctx); });
   $("#p-add", el).addEventListener("click", () => { prodState.editing = ""; adminProducts(ctx); });
   $$("[data-edit]", el).forEach((b) => b.addEventListener("click", () => { prodState.editing = b.closest("tr").dataset.slug; adminProducts(ctx); }));
+  $$("[data-hidep]", el).forEach((b) => b.addEventListener("click", async () => {
+    const slug = b.closest("tr").dataset.slug, p = cat.PRODUCTS.find((x) => x.slug === slug);
+    b.disabled = true;
+    const { ok, data } = await jsonPost(api, "/api/admin/products/hide", { slug, hidden: !p.hidden });
+    toast(ok ? `${esc(p.name)} ${data.hidden ? "hidden from the shop" : "is visible in the shop again"}` : esc(data.error || "Failed"));
+    adminProducts(ctx);
+  }));
   $$("[data-delp]", el).forEach((b) => b.addEventListener("click", async () => {
     const slug = b.closest("tr").dataset.slug, p = cat.PRODUCTS.find((x) => x.slug === slug);
     if (!confirm(`Delete "${p.name}"? Its unsold stock will be deleted too. Past orders stay.`)) return;
