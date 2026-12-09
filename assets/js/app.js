@@ -655,10 +655,9 @@ function initProduct() {
   }
   document.title = `${p.name} | ${SITE.name}`;
 
-  const pkgs = [...new Set(p.variants.map((v) => v.pkg))];
-  let pkg = pkgs[0];
-  let vi = p.variants.findIndex((v) => v.pkg === pkg && v.stock > 0);
-  if (vi < 0) vi = p.variants.findIndex((v) => v.pkg === pkg);
+  // Plans in stock first; the "best value" plan (cheapest per month, with a longer plan to compare) is picked by default
+  const plans = planInfo(p);
+  let vi = (plans.find((x) => x.best && x.v.stock > 0) || plans.find((x) => x.v.stock > 0) || plans[0]).i;
   let qty = 1;
 
   const related = PRODUCTS.filter((x) => x.category === p.category && x.slug !== p.slug).slice(0, 3);
@@ -678,10 +677,7 @@ function initProduct() {
         ${p.sold ? `<p class="muted small">${p.sold.toLocaleString("en-US")} sold</p>` : ""}
 
         <h5 class="label">Choose a plan</h5>
-        <div class="pd-selects">
-          <label>Package<select id="sel-pkg">${pkgs.map((k) => `<option>${esc(k)}</option>`).join("")}</select></label>
-          <label>Duration<select id="sel-dur"></select></label>
-        </div>
+        <div class="plan-grid" id="plan-grid" role="radiogroup" aria-label="Plans"></div>
         <div class="pd-badges" id="pd-badges"></div>
 
         <div class="tier-box" id="tier-box"></div>
@@ -725,18 +721,28 @@ function initProduct() {
       <div class="grid">${related.map(productCard).join("")}</div>
     </section>` : ""}`;
 
-  const selPkg = $("#sel-pkg"), selDur = $("#sel-dur"), qIn = $("#q-input");
+  const qIn = $("#q-input");
+  const grid = $("#plan-grid");
 
-  const fillDurations = () => {
-    selDur.innerHTML = p.variants
-      .map((v, i) => (v.pkg === pkg ? `<option value="${i}" ${v.stock === 0 ? "disabled" : ""}>${esc(v.duration)} · ${money(v.price)}${v.stock === 0 ? " (out)" : ""}</option>` : ""))
-      .join("");
-    if (p.variants[vi].pkg !== pkg) {
-      vi = p.variants.findIndex((v) => v.pkg === pkg && v.stock > 0);
-      if (vi < 0) vi = p.variants.findIndex((v) => v.pkg === pkg);
-    }
-    selDur.value = vi;
+  const stockLine = (n) => (n <= 0 ? `<span class="pl-stock out">Out of stock</span>`
+    : n <= 5 ? `<span class="pl-stock low">Only ${n} left</span>`
+    : `<span class="pl-stock">${n > 99 ? "99+" : n} available</span>`);
+  const renderPlans = () => {
+    grid.innerHTML = plans.map(({ v, i, months, perMonth, was, best }) => `
+      <button type="button" class="plan-card${i === vi ? " on" : ""}" data-vi="${i}" role="radio" aria-checked="${i === vi}" ${v.stock <= 0 ? "disabled" : ""}>
+        ${best ? `<span class="pl-best">Best value</span>` : ""}
+        <span class="pl-check" aria-hidden="true">✓</span>
+        <span class="pl-name">${esc(v.pkg)} · ${esc(v.duration)}</span>
+        <span class="pl-price">${was ? `<s>${money(was)}</s>` : ""}<b>${money(v.price)}</b></span>
+        ${months > 1 ? `<span class="pl-month">≈ ${money(perMonth)} / month</span>` : ""}
+        ${stockLine(v.stock)}
+      </button>`).join("");
   };
+  grid.addEventListener("click", (e) => {
+    const b = e.target.closest(".plan-card");
+    if (!b || b.disabled) return;
+    vi = +b.dataset.vi; renderPlans(); update();
+  });
 
   const update = () => {
     const v = p.variants[vi];
@@ -783,8 +789,6 @@ function initProduct() {
     $("#q-minus").disabled = qty <= 1;
   };
 
-  selPkg.addEventListener("change", () => { pkg = selPkg.value; fillDurations(); update(); });
-  selDur.addEventListener("change", () => { vi = +selDur.value; update(); });
   $("#q-minus").addEventListener("click", () => { qty--; update(); });
   $("#q-plus").addEventListener("click", () => { qty++; update(); });
   qIn.addEventListener("change", () => { qty = parseInt(qIn.value, 10) || 1; update(); });
@@ -801,8 +805,38 @@ function initProduct() {
     location.href = "cart.html";
   });
 
-  fillDurations();
+  renderPlans();
   update();
+}
+
+// Length of a plan in months from its duration text ("30 days", "6 months", "1 year", "12 Month"); null if unknown
+function planMonths(duration) {
+  const m = String(duration).toLowerCase().match(/(\d+(?:\.\d+)?)\s*(day|week|month|mon|year|yr)/);
+  if (!m) return null;
+  const n = Number(m[1]), u = m[2];
+  const months = u === "day" ? n / 30 : u === "week" ? n * 7 / 30 : u.startsWith("y") ? n * 12 : n;
+  return months > 0 ? Math.round(months * 100) / 100 : null;
+}
+
+// Plan cards: each plan with its per-month price. "was" = what the same months cost on the package's shortest
+// plan (shown struck through when this plan is cheaper). "best" = cheapest per month among 2+ comparable plans.
+function planInfo(p) {
+  const list = p.variants.map((v, i) => {
+    const months = planMonths(v.duration);
+    return { v, i, months, perMonth: months ? v.price / months : null, was: null, best: false };
+  });
+  for (const x of list) {
+    if (!x.months || x.months <= 1) continue;
+    const base = list.filter((y) => y.v.pkg === x.v.pkg && y.months && y.months < x.months).sort((a, b) => a.months - b.months)[0];
+    if (base) { const was = Math.round(base.perMonth * x.months * 100) / 100; if (was > x.v.price * 1.01) x.was = was; }
+  }
+  const comparable = list.filter((x) => x.perMonth && x.v.stock > 0);
+  if (comparable.length >= 2) {
+    const best = comparable.reduce((a, b) => (b.perMonth < a.perMonth ? b : a));
+    if (best.months > 1 && comparable.some((x) => x.perMonth > best.perMonth * 1.01)) best.best = true;
+  }
+  // In-stock plans first, original order otherwise
+  return list.sort((a, b) => (b.v.stock > 0) - (a.v.stock > 0));
 }
 
 /* ---------- Page: Cart ---------- */

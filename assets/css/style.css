@@ -334,8 +334,39 @@ h1, h2, h3, h4 { color: var(--ink); line-height: 1.2; letter-spacing: -.02em; }
 .pd-head { display: flex; align-items: center; gap: 16px; }
 .pd-head h1 { font-size: clamp(28px, 3.4vw, 38px); font-weight: 800; }
 .pd-short { margin: 16px 0 6px; font-size: 16px; }
-.pd-selects { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-.pd-selects label, .checkout label { display: grid; gap: 6px; font-size: 13.5px; font-weight: 600; color: var(--ink); }
+/* Plan cards on the product page */
+.plan-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; padding-top: 10px; }
+.plan-card {
+  position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left;
+  padding: 16px 18px; border: 1.5px solid var(--line); border-radius: var(--radius); background: #fff; color: var(--ink);
+  font: inherit; cursor: pointer; transition: border-color .15s, box-shadow .15s, background .15s;
+}
+.plan-card:hover:not(:disabled) { border-color: var(--primary); }
+.plan-card:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--primary-100); }
+.plan-card:disabled { cursor: not-allowed; opacity: .55; }
+.pl-name { font-size: 14.5px; font-weight: 600; color: #334155; }
+.pl-price { display: flex; align-items: baseline; gap: 8px; }
+.pl-price b { font-size: 23px; font-weight: 800; letter-spacing: -.02em; }
+.pl-price s { font-size: 14px; color: var(--muted); }
+.pl-month { font-size: 13.5px; font-weight: 600; color: var(--green); }
+.pl-stock { font-size: 12.5px; font-weight: 700; color: var(--green); }
+.pl-stock.low { color: #c2410c; }
+.pl-stock.out { color: var(--red); }
+.pl-best {
+  position: absolute; top: -11px; right: 16px; padding: 3px 12px; border-radius: 99px;
+  background: #fbbf24; color: #422006; font-size: 12px; font-weight: 800; box-shadow: 0 2px 6px rgba(0,0,0,.12);
+}
+.pl-check {
+  position: absolute; top: 14px; right: 14px; display: none; place-items: center; width: 22px; height: 22px;
+  border-radius: 50%; background: #fff; color: var(--primary); font-size: 13px; font-weight: 900;
+}
+.plan-card.on { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: 0 8px 20px rgba(37, 99, 235, .25); }
+.plan-card.on .pl-check { display: grid; }
+.plan-card.on .pl-name { color: #fff; padding-right: 26px; }
+.plan-card.on .pl-price s { color: rgba(255,255,255,.65); }
+.plan-card.on .pl-month, .plan-card.on .pl-stock { color: #dbeafe; }
+.plan-card.on .pl-best { top: -11px; right: 44px; }
+.checkout label { display: grid; gap: 6px; font-size: 13.5px; font-weight: 600; color: var(--ink); }
 select, .checkout input, .reseller-form input {
   padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; font-size: 14.5px; outline: none; width: 100%;
 }
@@ -908,7 +939,7 @@ button.ucode:hover { border-color: var(--primary); }
   .pc-bulk { font-size: 10.5px; padding: 2px 6px; }
 }
 @media (max-width: 520px) {
-  .features, .steps, .perks, .footer-grid, .pd-selects, .tier-box, .bulk-demo { grid-template-columns: 1fr; }
+  .features, .steps, .perks, .footer-grid, .tier-box, .bulk-demo { grid-template-columns: 1fr; }
 }
 
 /* ---------- Motion ---------- */
@@ -996,3 +1027,10 @@ button.ucode:hover { border-color: var(--primary); }
 }
 @media (max-width: 520px) { .lp-grid { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .lp-main-cta, .lp-pill i, .lp-live-dot::before { animation: none; } }
+@media (max-width: 560px) {
+  .plan-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .plan-card { padding: 14px; }
+  .pl-price { flex-wrap: wrap; gap: 0 6px; }
+  .pl-price b { font-size: 20px; }
+  .plan-card.on .pl-best { right: 12px; }
+}
