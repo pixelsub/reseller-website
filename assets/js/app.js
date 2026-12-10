@@ -1260,7 +1260,7 @@ function initAdmin() {
     if (ub) { ub.textContent = pendingApps || ""; ub.hidden = !pendingApps; }
     const title = (SECTIONS.find(([k]) => k === section) || [])[1] || "";
     const icon = (SECTIONS.find(([k]) => k === section) || [])[2] || "";
-    return `<div class="admin-head"><div class="admin-title"><span class="ad-ico">${icon}</span><div><small>Admin panel</small><h1>${title}</h1></div></div><button class="btn btn-outline" id="reload">Reload</button></div>`;
+    return `<div class="admin-head"><div class="admin-title"><span class="dash-ico">${icon}</span><div><small>Admin panel</small><h1>${title}</h1></div></div><button class="btn btn-outline" id="reload">Reload</button></div>`;
   };
   const bindBar = () => { const r = $("#reload", root); if (r) r.addEventListener("click", load); };
 
@@ -1735,15 +1735,15 @@ const itemIcon = (slug, name) => {
 };
 const orderLink = (o) => `order.html?id=${encodeURIComponent(o.id)}&t=${encodeURIComponent(o.token)}`;
 const accOrderRow = (o) => `
-  <a class="ad-row" href="${orderLink(o)}">
+  <a class="dash-row" href="${orderLink(o)}">
     ${itemIcon(o.items[0] && o.items[0].slug, o.items[0] && o.items[0].name)}
-    <div class="ad-row-info"><b>${o.items.map((i) => esc(i.name) + (i.qty > 1 ? " ×" + i.qty : "")).join(", ")}</b>
-      <small><span class="ad-ref">${esc(o.id)}</span> ${fmtDate(o.createdAt)}</small></div>
-    <div class="ad-row-end"><b>${money(o.total)}</b><span class="status ${o.waitingAdmin ? "s-pending" : "s-" + o.status}">${statusText(o)}</span></div>
+    <div class="dash-row-info"><b>${o.items.map((i) => esc(i.name) + (i.qty > 1 ? " ×" + i.qty : "")).join(", ")}</b>
+      <small><span class="dash-ref">${esc(o.id)}</span> ${fmtDate(o.createdAt)}</small></div>
+    <div class="dash-row-end"><b>${money(o.total)}</b><span class="status ${o.waitingAdmin ? "s-pending" : "s-" + o.status}">${statusText(o)}</span></div>
   </a>`;
 const accOrdersView = (orders) => orders.length
-  ? `<div class="card ad-list">${orders.map(accOrderRow).join("")}</div>`
-  : `<div class="card ad-empty"><b>No orders yet</b><p class="muted small">Your orders and account details will show up here.</p><a class="btn btn-primary" href="index.html#products">Browse products</a></div>`;
+  ? `<div class="card dash-list">${orders.map(accOrderRow).join("")}</div>`
+  : `<div class="card dash-empty"><b>No orders yet</b><p class="muted small">Your orders and account details will show up here.</p><a class="btn btn-primary" href="index.html#products">Browse products</a></div>`;
 
 function accDashboard({ orders, card, banner, tabs, tab, view }) {
   const name = shortName(USER.username), initial = esc(name.charAt(0).toUpperCase() || "?");
@@ -1754,70 +1754,70 @@ function accDashboard({ orders, card, banner, tabs, tab, view }) {
   const soon = active.filter((a) => a.left <= 7).length;
   const stack = [...new Set(active.map((a) => a.item.slug))].slice(0, 3);
   return `
-    <div class="ad">
-      <div class="ad-hello">
-        <div class="ad-who">
-          <span class="ad-avatar">${initial}</span>
+    <div class="dash">
+      <div class="dash-hello">
+        <div class="dash-who">
+          <span class="dash-avatar">${initial}</span>
           <div><h1>Hi, <b>${esc(name)}</b></h1><p>${USER.code ? `<button type="button" class="ucode" data-copycode="${esc(USER.code)}" title="Your user code — tap to copy. Tell it to support so they can find your account.">${esc(USER.code)} ${ICON.copy}</button> ` : ""}${esc(USER.username.includes("@") ? USER.username : "Member since " + new Date(USER.createdAt).toLocaleDateString("en-GB", { timeZone: SITE_TZ, month: "short", year: "numeric" }))}</p></div>
         </div>
-        <div class="ad-icons">
-          <a class="ad-ibtn" href="#settings" title="Settings" aria-label="Settings">${ICON.gear}</a>
-          <button class="ad-ibtn" type="button" data-logout title="Log out" aria-label="Log out">${ICON.logout}</button>
+        <div class="dash-icons">
+          <a class="dash-ibtn" href="#settings" title="Settings" aria-label="Settings">${ICON.gear}</a>
+          <button class="dash-ibtn" type="button" data-logout title="Log out" aria-label="Log out">${ICON.logout}</button>
         </div>
       </div>
 
-      <div class="ad-top">
-        <div class="ad-card">
-          <div class="ad-card-top">
-            <span class="ad-brand"><img src="assets/img/logo.png" alt="">${esc(SITE.name)}</span>
-            <span class="ad-pill">${card.badge}</span>
+      <div class="dash-top">
+        <div class="dash-card">
+          <div class="dash-card-top">
+            <span class="dash-brand"><img src="assets/img/logo.png" alt="">${esc(SITE.name)}</span>
+            <span class="dash-pill">${card.badge}</span>
           </div>
-          <div class="ad-card-bal"><small>${card.label}</small><strong>${card.value}</strong></div>
-          <div class="ad-card-foot">
-            <span class="ad-chip"><i>${initial}</i>${esc(name.toUpperCase())}</span>
+          <div class="dash-card-bal"><small>${card.label}</small><strong>${card.value}</strong></div>
+          <div class="dash-card-foot">
+            <span class="dash-chip"><i>${initial}</i>${esc(name.toUpperCase())}</span>
             ${card.action}
           </div>
         </div>
-        <div class="ad-tiles">
-          <a class="ad-tile" href="#orders">
-            <span class="ad-ring" style="--p:${ring.toFixed(3)}"><b>${orders.length}</b></span>
+        <div class="dash-tiles">
+          <a class="dash-tile" href="#orders">
+            <span class="dash-ring" style="--p:${ring.toFixed(3)}"><b>${orders.length}</b></span>
             <b>Order history</b><small>${deliveredQty} account${deliveredQty === 1 ? "" : "s"} delivered</small>${ICON.chev}
           </a>
-          <button class="ad-tile" type="button" data-go="active">
-            <span class="ad-stack">${stack.length ? stack.map((s) => itemIcon(s, (active.find((a) => a.item.slug === s) || {}).item?.name)).join("") : `<span class="ad-ico">${ICON.box}</span>`}</span>
+          <button class="dash-tile" type="button" data-go="active">
+            <span class="dash-stack">${stack.length ? stack.map((s) => itemIcon(s, (active.find((a) => a.item.slug === s) || {}).item?.name)).join("") : `<span class="dash-ico">${ICON.box}</span>`}</span>
             <b>My active accounts</b><small>${active.length} running</small>${ICON.chev}
           </button>
-          <a class="ad-tile" href="${tgLink()}" target="_blank" rel="noopener">
-            <span class="ad-ico">${ICON.shield}</span>
+          <a class="dash-tile" href="${tgLink()}" target="_blank" rel="noopener">
+            <span class="dash-ico">${ICON.shield}</span>
             <b>Warranty claim</b><small>Message support</small>${ICON.chev}
           </a>
-          <a class="ad-banner" href="${banner.href}">
-            <span class="ad-ico">${ICON.api}</span>
+          <a class="dash-banner" href="${banner.href}">
+            <span class="dash-ico">${ICON.api}</span>
             <span><b>${banner.title}</b><small>${banner.text}</small></span>${ICON.chev}
           </a>
         </div>
       </div>
 
-      <div class="ad-main">
+      <div class="dash-main">
         <section id="active">
-          <div class="ad-sec-head"><h3>My active accounts <span class="ad-count">${active.length}</span></h3>${soon ? `<span class="ad-soon">Expiring soon</span>` : ""}</div>
-          ${active.length ? `<div class="card ad-list">${active.map((a) => {
+          <div class="dash-sec-head"><h3>My active accounts <span class="dash-count">${active.length}</span></h3>${soon ? `<span class="dash-soon">Expiring soon</span>` : ""}</div>
+          ${active.length ? `<div class="card dash-list">${active.map((a) => {
             const pct = Math.max(3, Math.min(100, (a.left / a.days) * 100)), warn = a.left <= 7;
             const dur = String(a.item.plan).split("–").pop().trim();
-            return `<div class="ad-acc">
+            return `<div class="dash-acc">
               ${itemIcon(a.item.slug, a.item.name)}
-              <div class="ad-acc-info">
+              <div class="dash-acc-info">
                 <b>${esc(a.item.name)} — ${esc(dur)}${a.item.qty > 1 ? ` <small>×${a.item.qty}</small>` : ""}</b>
-                <span class="ad-bar ${warn ? "warn" : ""}"><i style="width:${pct.toFixed(1)}%"></i></span>
-                <small class="${warn ? "ad-warn" : ""}">Expires in ${a.left} day${a.left === 1 ? "" : "s"}</small>
+                <span class="dash-bar ${warn ? "warn" : ""}"><i style="width:${pct.toFixed(1)}%"></i></span>
+                <small class="${warn ? "dash-warn" : ""}">Expires in ${a.left} day${a.left === 1 ? "" : "s"}</small>
               </div>
-              ${warn && getProduct(a.item.slug) ? `<a class="btn btn-primary ad-renew" href="product.html?p=${encodeURIComponent(a.item.slug)}">Renew</a>` : `<a class="ad-open" href="${orderLink(a.order)}" title="Open order">${ICON.chev}</a>`}
+              ${warn && getProduct(a.item.slug) ? `<a class="btn btn-primary dash-renew" href="product.html?p=${encodeURIComponent(a.item.slug)}">Renew</a>` : `<a class="dash-open" href="${orderLink(a.order)}" title="Open order">${ICON.chev}</a>`}
             </div>`;
           }).join("")}</div>`
-          : `<div class="card ad-empty"><b>No active accounts</b><p class="muted small">Accounts you buy show here with how many days they have left.</p><a class="btn btn-outline" href="index.html#products">Browse products</a></div>`}
+          : `<div class="card dash-empty"><b>No active accounts</b><p class="muted small">Accounts you buy show here with how many days they have left.</p><a class="btn btn-outline" href="index.html#products">Browse products</a></div>`}
         </section>
-        <section class="ad-panel">
-          <div class="ad-seg">${tabs.map(([k, l]) => `<a class="${k === tab ? "on" : ""}" href="#${k}">${l}</a>`).join("")}</div>
+        <section class="dash-panel">
+          <div class="dash-seg">${tabs.map(([k, l]) => `<a class="${k === tab ? "on" : ""}" href="#${k}">${l}</a>`).join("")}</div>
           <div id="acc-view">${view}</div>
         </section>
       </div>
@@ -1845,11 +1845,11 @@ async function loadWallet() {
 
 const walletTxRow = (x) => {
   const plus = x.amount >= 0;
-  return `<div class="ad-row ad-tx">
-    <span class="ad-tx-ico ${plus ? "plus" : ""}">${plus ? ICON.plus : ICON.cart}</span>
-    <div class="ad-row-info"><b>${TX_LABEL[x.type] || esc(x.type)}</b>
-      <small>${x.note ? `<span class="ad-ref">${esc(x.note)}</span> ` : ""}${fmtDate(x.createdAt)}</small></div>
-    <div class="ad-row-end"><b class="${plus ? "amt-plus" : "amt-minus"}">${plus ? "+" : "−"}${money(Math.abs(x.amount))}</b><small>${money(x.balanceAfter)}</small></div>
+  return `<div class="dash-row dash-tx">
+    <span class="dash-tx-ico ${plus ? "plus" : ""}">${plus ? ICON.plus : ICON.cart}</span>
+    <div class="dash-row-info"><b>${TX_LABEL[x.type] || esc(x.type)}</b>
+      <small>${x.note ? `<span class="dash-ref">${esc(x.note)}</span> ` : ""}${fmtDate(x.createdAt)}</small></div>
+    <div class="dash-row-end"><b class="${plus ? "amt-plus" : "amt-minus"}">${plus ? "+" : "−"}${money(Math.abs(x.amount))}</b><small>${money(x.balanceAfter)}</small></div>
   </div>`;
 };
 
@@ -1868,17 +1868,17 @@ const walletTopupRows = (list) => list.map((t) => `
 
 // showSaved: resellers also see how much the reseller price saved them
 const walletBalanceView = (W, showSaved) => `
-  <div class="ad-stats">
+  <div class="dash-stats">
     ${showSaved ? "" : `<div><small>Balance</small><b>${money(W.balance)}</b></div>`}
     <div><small>Total spent</small><b>${money(W.stats.spent)}</b></div>
     ${showSaved ? `<div><small>Saved (reseller price)</small><b class="amt-plus">${money(W.stats.saved)}</b></div>` : ""}
-    <a href="#add" class="ad-stats-cta">${ICON.plus} Top up</a>
+    <a href="#add" class="dash-stats-cta">${ICON.plus} Top up</a>
   </div>
-  ${W.ledger.length ? `<div class="card ad-list">${W.ledger.map(walletTxRow).join("")}</div>`
-    : `<div class="card ad-empty"><b>No balance activity yet</b><p class="muted small">Top up your balance to pay for orders instantly.</p><a class="btn btn-primary" href="#add">Top up</a></div>`}`;
+  ${W.ledger.length ? `<div class="card dash-list">${W.ledger.map(walletTxRow).join("")}</div>`
+    : `<div class="card dash-empty"><b>No balance activity yet</b><p class="muted small">Top up your balance to pay for orders instantly.</p><a class="btn btn-primary" href="#add">Top up</a></div>`}`;
 
 const walletAddView = (W) => `
-  <a class="ad-back" href="#balance">${ICON.back} Balance</a>
+  <a class="dash-back" href="#balance">${ICON.back} Balance</a>
   <div class="acc-two">
     <form class="card acc-form" id="topup-form">
       <h3>Add balance</h3>
@@ -2037,7 +2037,7 @@ async function initApplicantAccount() {
       card: {
         badge: member() ? "BUYER" : rej ? "NOT APPROVED" : "PENDING",
         label: "Balance", value: money(W.balance),
-        action: `<a class="ad-cta" href="#add">${ICON.plus} Top up</a>`,
+        action: `<a class="dash-cta" href="#add">${ICON.plus} Top up</a>`,
       },
       banner: member()
         ? { href: "#status", title: "Become a reseller", text: `Reseller prices on ${SITE.bulkMinQty}+ pieces and a wallet` }
@@ -2181,7 +2181,7 @@ async function initAccount() {
     const tab = VIEWS.includes(want) ? want : (USER.tempPassword ? "settings" : "balance");
     root.innerHTML = accDashboard({
       orders, tabs: TABS, tab: tab === "add" ? "balance" : tab, view: views[tab](),
-      card: { badge: "RESELLER", label: "Balance", value: money(W.balance), action: `<a class="ad-cta" href="#add">${ICON.plus} Top up</a>` },
+      card: { badge: "RESELLER", label: "Balance", value: money(W.balance), action: `<a class="dash-cta" href="#add">${ICON.plus} Top up</a>` },
       banner: { href: "#api", title: "Reseller & API", text: "Sell our products from your own bot or website" },
     });
     if (tab !== "api") newKey = ""; // the full key is shown only until you leave the tab
