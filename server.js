@@ -15,6 +15,7 @@ const path = require("path");
 const vm = require("vm");
 const crypto = require("crypto");
 const dns = require("dns");
+const zlib = require("zlib");
 
 const root = __dirname;
 const port = process.env.PORT || 5173;
@@ -26,7 +27,7 @@ const storeDir = path.resolve(process.env.DATA_DIR || process.env.RAILWAY_VOLUME
 // On Railway without a volume the disk is wiped on every deploy
 const dataAtRisk = !!(process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID) && storeDir === path.resolve(defaultStoreDir);
 const ordersFile = path.join(storeDir, "orders.json");
-const types = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".ico": "image/x-icon" };
+const types = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".ico": "image/x-icon" };
 const STATUSES = ["pending", "processing", "delivered", "cancelled"];
 const BINANCE_BASE = process.env.BINANCE_API_BASE || "https://api.binance.com";
 
@@ -2457,9 +2458,44 @@ function serveHtml(req, res, file, url) {
       html = html.replace(/<title>[\s\S]*?<\/title>\s*/i, "").replace(/<meta name="description"[^>]*>\s*/i, "").replace("</head>", `  ${head}\n</head>`);
       if (file === "index.html") html = html.replace('<header id="site-header"></header>', `<header id="site-header"></header>\n  ${seoNoscript(base)}`);
     }
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" });
-    res.end(versionAssets(html));
+    sendHtml(req, res, html);
   });
+}
+
+// Speed: every page arrives with the logged-in user and live stock already inside (window.__BOOT), so the browser
+// can draw the page right away instead of waiting for /api/auth/me and /api/stock. Chrome also fetches a page in
+// the background as soon as a link is hovered or pressed (speculation rules), so menu clicks open almost instantly.
+const SPECULATION = `<script type="speculationrules">${JSON.stringify({ prefetch: [{
+  where: { and: [{ href_matches: "/*" }, { not: { href_matches: "/api/*" } }, { not: { href_matches: "/admin*" } }] },
+  eagerness: "moderate" }] })}</script>`;
+function sendHtml(req, res, html) {
+  const u = sessionUser(req);
+  const boot = JSON.stringify({ user: u ? publicUser(u) : null, stock: stockCounts() }).replace(/</g, "\\u003c");
+  html = versionAssets(html).replace("</head>", `  <script>window.__BOOT=${boot}</script>\n  ${SPECULATION}\n</head>`);
+  // private: the page carries this visitor's account, so no CDN may keep a copy
+  sendBody(req, res, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-cache" }, Buffer.from(html));
+}
+
+// Text files go out gzip/brotli-compressed (app.js 150 KB -> ~35 KB). Static files are compressed once and kept.
+const COMPRESSIBLE = /^(text\/|application\/(json|xml)|image\/svg)/;
+const packed = new Map();
+function sendBody(req, res, headers, body, cacheKey) {
+  const ae = String(req.headers["accept-encoding"] || "");
+  const enc = body.length < 1024 || !COMPRESSIBLE.test(headers["Content-Type"] || "") ? "" : /\bbr\b/.test(ae) ? "br" : /\bgzip\b/.test(ae) ? "gzip" : "";
+  if (enc) {
+    const key = cacheKey && `${enc}|${cacheKey}`;
+    let out = key && packed.get(key);
+    if (!out) {
+      out = enc === "br" ? zlib.brotliCompressSync(body, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: cacheKey ? 9 : 4 } }) : zlib.gzipSync(body, { level: cacheKey ? 9 : 6 });
+      if (key) { if (packed.size > 300) packed.clear(); packed.set(key, out); }
+    }
+    body = out;
+    headers["Content-Encoding"] = enc;
+  }
+  if (COMPRESSIBLE.test(headers["Content-Type"] || "")) headers.Vary = "Accept-Encoding";
+  headers["Content-Length"] = body.length;
+  res.writeHead(200, headers);
+  res.end(req.method === "HEAD" ? undefined : body);
 }
 
 function serveStatic(req, res, url) {
@@ -2472,8 +2508,7 @@ function serveStatic(req, res, url) {
     return serveHtml(req, res, p.replace(/^\//, "").replace(/(?<!\.html)$/, ".html"), url);
   }
   if (p === "/assets/js/data.js") {
-    res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-cache" });
-    return res.end(publicDataJs());
+    return sendBody(req, res, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-cache" }, Buffer.from(publicDataJs()));
   }
   if (p.endsWith("/")) p += "index.html";
   // Clean URLs: /admin -> /admin.html, /cart -> /cart.html ...
@@ -2485,11 +2520,17 @@ function serveStatic(req, res, url) {
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404); return res.end("Not found"); }
     const ext = path.extname(file).toLowerCase();
-    // Pages, scripts and styles are always re-checked, so an update shows up right away (see versionAssets)
+    if (ext === ".html") return sendHtml(req, res, data.toString("utf8"));
     const headers = { "Content-Type": types[ext] || "application/octet-stream" };
-    if ([".html", ".js", ".css"].includes(ext)) headers["Cache-Control"] = "no-cache";
-    res.writeHead(200, headers);
-    res.end(ext === ".html" ? versionAssets(data.toString("utf8")) : data);
+    const etag = `"${crypto.createHash("md5").update(data).digest("hex").slice(0, 16)}"`;
+    headers.ETag = etag;
+    // JS/CSS linked as file.js?v=<hash> (see versionAssets) never change under that URL: the browser keeps them
+    // for a year and doesn't even ask again. Without ?v= they are re-checked (cheap 304 thanks to the ETag).
+    if ([".js", ".css"].includes(ext)) headers["Cache-Control"] = url.searchParams.has("v") ? "public, max-age=31536000, immutable" : "no-cache";
+    else if (up) headers["Cache-Control"] = "public, max-age=31536000, immutable"; // uploads get a new random name every time
+    else headers["Cache-Control"] = "public, max-age=604800, stale-while-revalidate=2592000"; // site images: a week
+    if (req.headers["if-none-match"] === etag) { res.writeHead(304, headers); return res.end(); }
+    sendBody(req, res, headers, data, etag);
   });
 }
 

@@ -2329,11 +2329,17 @@ function initLogin() {
 /* ---------- Boot ---------- */
 document.addEventListener("DOMContentLoaded", async () => {
   try {
-    const [me, st] = await Promise.all([fetch("/api/auth/me", { cache: "no-store" }), fetch("/api/stock", { cache: "no-store" })]);
-    if (me.ok) USER = await me.json();
+    // The server puts the user and stock into the page (window.__BOOT), so normally there is nothing to wait for
+    const boot = window.__BOOT;
+    let counts = boot ? boot.stock : null;
+    if (boot) USER = boot.user;
+    else {
+      const [me, st] = await Promise.all([fetch("/api/auth/me", { cache: "no-store" }), fetch("/api/stock", { cache: "no-store" })]);
+      if (me.ok) USER = await me.json();
+      if (st.ok) counts = await st.json();
+    }
     // Automatic-delivery plans show the real number of accounts in stock
-    if (st.ok) {
-      const counts = await st.json();
+    if (counts) {
       for (const p of PRODUCTS) for (const v of p.variants) if (!v.manual) v.stock = counts[`${p.slug}|${v.pkg}|${v.duration}`] || 0;
       PRODUCTS.sort(byStock); // most stock first, with the live numbers
     }
