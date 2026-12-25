@@ -523,6 +523,7 @@ async function adminSupplierView(ctx) {
 /* ======================= Settings ======================= */
 async function adminSettings({ el, api, reload }) {
   const cat = await api("/api/admin/catalog").then((r) => r.json());
+  const meta = await api("/api/admin/meta").then((r) => r.json()).catch(() => ({}));
   const S = cat.SITE;
   const methods = Object.keys(S.paymentInfo);
   el.innerHTML = `
@@ -570,7 +571,48 @@ async function adminSettings({ el, api, reload }) {
         <div class="form-error" id="set-err" hidden></div>
         <button class="btn btn-primary" id="set-save">Save settings</button>
       </div>
+    </form>
+    <form id="meta-form" class="set-grid" style="margin-top:16px">
+      <div class="card panel">
+        <h3>Meta Conversions API</h3>
+        <p class="small">Pixel ID: <b>${esc(meta.pixelId || "-")}</b><br>Status: ${meta.connected
+          ? `<b>token saved</b> (ends in ${esc(meta.hint)}${meta.source === "server" ? ", from the server variables" : ""})`
+          : '<b class="text-danger">no token yet &mdash; server events are off</b>'}</p>
+        ${meta.testMode ? '<p class="small text-danger">META_CAPI_TEST_CODE is set on the server: purchases go to Test events only. Remove it to go live.</p>' : ""}
+        <label>Access token<input name="token" type="password" autocomplete="new-password" maxlength="1000" placeholder="${meta.connected ? "Paste a new token to replace it" : "Paste the token here"}"></label>
+        <p class="muted small">Events Manager &rarr; this pixel &rarr; Settings &rarr; Conversions API &rarr; Generate access token. It is stored on the server and never shown again.</p>
+        <div style="margin:10px 0 16px"><button class="btn btn-primary">Save token</button>
+        ${meta.source === "admin" ? '<button type="button" class="btn btn-outline" id="meta-remove">Remove token</button>' : ""}</div>
+        <label>Test code<input name="code" maxlength="40" autocomplete="off" placeholder="TEST12345"></label>
+        <p class="muted small">From Events Manager &rarr; Test events. Sends one test PageView, not counted as real data.</p>
+        <button type="button" class="btn btn-outline" id="meta-test" style="margin:10px 0">Send test event</button>
+        <div id="meta-out" class="small" role="status"></div>
+      </div>
     </form>`;
+
+  const metaForm = $("#meta-form", el), metaOut = $("#meta-out", el);
+  const metaErr = (d) => { metaOut.innerHTML = `<span class="text-danger">${esc(d.error || "Something went wrong.")}</span>`; };
+  metaForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const { ok, data } = await jsonPost(api, "/api/admin/meta", { token: metaForm.token.value });
+    if (!ok) return metaErr(data);
+    toast("Conversions API token saved");
+    reload();
+  });
+  $("#meta-remove", el)?.addEventListener("click", async () => {
+    if (!confirm("Remove the saved Conversions API token?")) return;
+    const { ok, data } = await jsonPost(api, "/api/admin/meta", { remove: true });
+    if (!ok) return metaErr(data);
+    reload();
+  });
+  $("#meta-test", el).addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    metaOut.textContent = "Sending...";
+    const { ok, data } = await jsonPost(api, "/api/admin/meta/test", { code: metaForm.code.value });
+    e.target.disabled = false;
+    if (!ok) return metaErr(data);
+    metaOut.textContent = "Meta received the event. Check the Test events tab.";
+  });
 
   $("#pay-check", el).addEventListener("click", async (e) => {
     const out = $("#pay-check-out", el);

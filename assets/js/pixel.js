@@ -1,7 +1,7 @@
 /* Facebook (Meta) Pixel — base code + tiny helper.
    Events are fired from app.js through window.track(name, data). */
 (function () {
-  var PIXEL_ID = "2379334222855444";
+  var PIXEL_ID = "4420297131614136";
 
   !function (f, b, e, v, n, t, s) {
     if (f.fbq) return; n = f.fbq = function () { n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments); };

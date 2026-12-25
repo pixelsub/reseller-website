@@ -1106,9 +1106,16 @@ function logout(req, res) {
 }
 
 /* ---------- Meta Conversions API (server-side Purchase) ---------- */
-// Needs META_CAPI_TOKEN (Events Manager > Settings > Conversions API > Generate access token).
+// The access token is pasted in admin Settings (kept in meta.json in the data folder, never sent to a browser).
+// META_CAPI_TOKEN is only used while no token is saved there.
 // META_PIXEL_ID defaults to the site's pixel; META_CAPI_TEST_CODE sends events to the "Test events" tab only.
-const META_PIXEL_ID = process.env.META_PIXEL_ID || "2379334222855444";
+const META_PIXEL_ID = process.env.META_PIXEL_ID || "4420297131614136";
+const META_BASE = (process.env.META_API_BASE || "https://graph.facebook.com/v21.0").replace(/\/$/, "");
+const metaFile = path.join(storeDir, "meta.json");
+const metaToken = () => readJson(metaFile, {}).token || process.env.META_CAPI_TOKEN || "";
+const metaPost = (token, payload) => fetch(`${META_BASE}/${META_PIXEL_ID}/events?access_token=${encodeURIComponent(token)}`, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: AbortSignal.timeout(10_000),
+});
 const metaSent = new Set();
 const mHash = (s) => crypto.createHash("sha256").update(String(s).trim().toLowerCase()).digest("hex");
 const cookieOf = (req, name) => ((req.headers.cookie || "").match(new RegExp("(?:^|;\\s*)" + name + "=([^;]+)")) || [])[1] || "";
@@ -1124,7 +1131,7 @@ function metaContext(req, url) {
 }
 
 function metaPurchase(order) {
-  const token = process.env.META_CAPI_TOKEN;
+  const token = metaToken();
   if (!token || !order || !order.payment || !order.payment.verified || metaSent.has(order.id)) return;
   metaSent.add(order.id);
   const m = order.meta || {};
@@ -1146,11 +1153,39 @@ function metaPurchase(order) {
     }],
     ...(process.env.META_CAPI_TEST_CODE ? { test_event_code: process.env.META_CAPI_TEST_CODE } : {}),
   };
-  fetch(`https://graph.facebook.com/v21.0/${META_PIXEL_ID}/events?access_token=${encodeURIComponent(token)}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: AbortSignal.timeout(10_000),
-  }).then(async (r) => {
+  metaPost(token, payload).then(async (r) => {
     if (!r.ok) { metaSent.delete(order.id); console.error("Meta CAPI error:", r.status, (await r.text()).slice(0, 300)); }
   }).catch((e) => { metaSent.delete(order.id); console.error("Meta CAPI failed:", e.message); });
+}
+
+// Admin Settings: only the last 4 characters of the token ever leave the server
+function metaStatus() {
+  const saved = !!readJson(metaFile, {}).token, token = metaToken();
+  return { pixelId: META_PIXEL_ID, connected: !!token, source: saved ? "admin" : token ? "server" : "", hint: token.slice(-4), testMode: !!process.env.META_CAPI_TEST_CODE };
+}
+async function adminMetaSave(req, res) {
+  const b = await readBody(req);
+  if (b.remove === true) { writeJson(metaFile, {}); return send(res, 200, metaStatus()); }
+  const token = String(b.token || "").replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9_|-]{50,1000}$/.test(token)) return send(res, 400, { error: "That doesn't look like a Conversions API access token. Copy the whole token from Events Manager." });
+  writeJson(metaFile, { token, savedAt: new Date().toISOString() });
+  send(res, 200, metaStatus());
+}
+// Sends one PageView to the "Test events" tab. The code is required so a test never lands in the real data.
+async function adminMetaTest(req, res) {
+  const code = str((await readBody(req)).code, 40), token = metaToken();
+  if (!token) return send(res, 400, { error: "Save the access token first." });
+  if (!/^[A-Za-z0-9_-]{4,40}$/.test(code)) return send(res, 400, { error: "Enter the test code from Events Manager > Test events (e.g. TEST12345)." });
+  const { ip, ua } = metaContext(req);
+  try {
+    const r = await metaPost(token, { test_event_code: code, data: [{
+      event_name: "PageView", event_time: Math.floor(Date.now() / 1000), event_id: "test-" + crypto.randomUUID(),
+      action_source: "website", event_source_url: publicBase(req) + "/", user_data: { client_ip_address: ip, client_user_agent: ua },
+    }] });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.events_received) return send(res, 200, { ok: true });
+    send(res, 400, { error: "Meta: " + ((d.error && (d.error.error_user_msg || d.error.message)) || `HTTP ${r.status}`) });
+  } catch (e) { send(res, 400, { error: "Could not reach Meta: " + e.message }); }
 }
 
 /* ---------- API ---------- */
@@ -2260,6 +2295,9 @@ async function api(req, res, url) {
     if (route === "POST admin/products/hide") return adminHideProduct(req, res);
     if (route === "POST admin/products/merge") return adminMergeProduct(req, res);
     if (route === "POST admin/settings") return adminSaveSettings(req, res);
+    if (route === "GET admin/meta") return send(res, 200, metaStatus());
+    if (route === "POST admin/meta") return adminMetaSave(req, res);
+    if (route === "POST admin/meta/test") return adminMetaTest(req, res);
     if (route === "POST admin/upload") return adminUpload(req, res);
     if (route === "GET admin/accounting") return send(res, 200, accounting(url.searchParams.get("from"), url.searchParams.get("to")));
     if (route === "POST admin/expenses/add") return adminExpense(req, res, "add");
