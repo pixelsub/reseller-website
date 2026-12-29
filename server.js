@@ -2387,7 +2387,7 @@ const jsonLd = (o) => `<script type="application/ld+json">${JSON.stringify(o).re
 const absUrl = (base, p) => (/^https?:/i.test(p || "") ? p : `${base}/${String(p || "").replace(/^\//, "")}`);
 
 function robotsTxt(base) {
-  return `User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /admin\nDisallow: /account\nDisallow: /order\nDisallow: /cart\nDisallow: /login\n\nSitemap: ${base}/sitemap.xml\n`;
+  return `User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /admin\nDisallow: /account\nDisallow: /order\nDisallow: /cart\nDisallow: /topup\nDisallow: /login\n\nSitemap: ${base}/sitemap.xml\n`;
 }
 
 function sitemapXml(base) {

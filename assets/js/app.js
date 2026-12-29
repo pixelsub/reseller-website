@@ -471,7 +471,7 @@ function renderTabbar() {
     ["home", "Home", "index.html", ICON.home, page === "home" && hash !== "#products"],
     ["products", "Products", page === "home" ? "#products" : "index.html#products", ICON.grid, (page === "home" && hash === "#products") || page === "product"],
     ["orders", "Orders", USER ? "account.html#orders" : "order.html", ICON.receipt, page === "order" || (page === "account" && hash === "#orders")],
-    ["account", USER ? "My account" : "Login", USER ? "account.html" : "login.html", ICON.user, (page === "account" && hash !== "#orders") || page === "login"],
+    ["account", USER ? "My account" : "Login", USER ? "account.html" : "login.html", ICON.user, (page === "account" && hash !== "#orders") || page === "topup" || page === "login"],
   ];
   const nav = document.createElement("nav");
   nav.className = "tabbar";
@@ -1853,17 +1853,17 @@ const walletTxRow = (x) => {
   </div>`;
 };
 
+const topupLink = (t) => `topup.html?id=${encodeURIComponent(t.id)}`;
 const walletTopupRows = (list) => list.map((t) => `
   <div class="cart-line topup-line">
     <div class="cl-info"><b>${money(t.amount)} via ${esc(t.payment.method)}</b>
       <span class="muted small">${fmtDate(t.createdAt)}${t.payment.trx && t.payment.provider !== "cryptomus" && t.payment.provider !== "eps" ? ` · ID ${esc(t.payment.trx)}` : ""}</span>
       ${t.status === "pending" && t.payment.verifyNote && !t.payment.matchByAmount ? `<span class="small verify-inline">${esc(t.payment.verifyNote)}</span>` : ""}
-      ${t.status === "pending" && t.payment.matchByAmount ? exactPayBox(t.payment.method, t.payment.amountUsdt) : ""}
       ${t.status === "pending" ? `<span class="muted small">Cancelled automatically if payment isn't received by ${new Date(Date.parse(t.createdAt) + 20 * 60_000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>` : ""}
       ${(t.status === "rejected" || t.status === "cancelled") && t.note ? `<span class="small bal-short">${esc(t.note)}</span>` : ""}
     </div>
     <span class="status ${t.status === "completed" ? "s-delivered" : t.status === "pending" ? "s-pending" : "s-cancelled"}">${t.expired ? "Expired" : TOPUP_LABEL[t.status] || esc(t.status)}</span>
-    ${t.status === "pending" && t.payment.auto ? `<span class="tu-actions">${t.payment.payUrl ? `<a class="btn btn-primary" href="${esc(t.payment.payUrl)}">Pay now</a> ` : ""}<button class="btn btn-outline" data-recheck="${esc(t.id)}">Check again</button></span>` : "<span></span>"}
+    ${t.status === "pending" && t.payment.auto ? `<span class="tu-actions">${t.payment.payUrl || t.payment.matchByAmount ? `<a class="btn btn-primary" href="${esc(t.payment.payUrl || topupLink(t))}">Pay now</a> ` : ""}<button class="btn btn-outline" data-recheck="${esc(t.id)}">Check again</button></span>` : "<span></span>"}
   </div>`).join("");
 
 // showSaved: resellers also see how much the reseller price saved them
@@ -1913,14 +1913,11 @@ function bindTopupView(refresh) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) { err.textContent = d.error || "Could not submit."; err.hidden = false; btn.disabled = false; btn.textContent = "Submit"; return; }
     if (d.payment && d.payment.payUrl && d.status === "pending") { location.href = d.payment.payUrl; return; }
+    if (d.payment && d.payment.matchByAmount && d.status === "pending") { location.href = topupLink(d); return; }
     toast(d.status === "completed" ? `${money(d.amount)} added to your balance`
-      : d.payment && d.payment.matchByAmount ? `Now send exactly ${Number(d.payment.amountUsdt).toFixed(2)} USDT — it's added automatically`
       : "Request submitted — we'll add it after checking");
     await refresh();
-    if (d.status === "pending" && d.payment && d.payment.matchByAmount) exactAmountNotice(d.id, d.payment.method, d.payment.amountUsdt);
   });
-  // Copy buttons inside the "send exactly" boxes of pending requests
-  $$(".exact-pay [data-copy]").forEach((c) => c.addEventListener("click", () => copyText(c.dataset.copy, c)));
   // A request waiting for an exact-amount payment: look for it every 20 s while this page is open
   const waiting = $$("[data-recheck]").map((b) => b.dataset.recheck);
   if (waiting.length && !window.__topupPoll) {
@@ -1941,6 +1938,66 @@ function bindTopupView(refresh) {
     else if (d.status === "completed") toast(`${money(d.amount)} added to your balance`);
     await refresh();
   }));
+}
+
+/* ---------- Page: Pay for one top-up (Binance / Bybit, exact amount) ---------- */
+async function initTopup() {
+  const root = $("#topup-root"), id = new URLSearchParams(location.search).get("id") || "";
+  if (!USER) { location.replace("login.html?next=" + encodeURIComponent("topup.html?id=" + encodeURIComponent(id))); return; }
+  const actions = (first) => `<div class="hero-actions">${first}<a class="btn btn-outline" href="account.html#balance">My balance</a></div>`;
+  const again = '<a class="btn btn-primary" href="account.html#add">New top-up</a>';
+  let timer, poll;
+
+  const render = (t) => {
+    clearInterval(timer); clearInterval(poll);
+    if (!t) { root.innerHTML = '<div class="empty card"><h2>Top-up not found</h2><p class="muted">Open it from the Balance page of the account you used.</p><a class="btn btn-primary" href="account.html#add">Add balance</a></div>'; return; }
+    const p = t.payment, pending = t.status === "pending";
+    root.innerHTML = `
+      <div class="card order-status" style="max-width:620px">
+        <div class="order-id-row">
+          <h2 style="margin:0">${money(t.amount)}</h2>
+          <span class="status ${t.status === "completed" ? "s-delivered" : pending ? "s-pending" : "s-cancelled"}">${t.expired ? "Expired" : pending ? "Waiting for payment" : TOPUP_LABEL[t.status] || esc(t.status)}</span>
+        </div>
+        <p class="muted small">Top-up via ${esc(p.method)} · ${fmtDate(t.createdAt)} · ID ${esc(t.id)}</p>
+        ${pending ? `
+          ${p.matchByAmount ? exactPayBox(p.method, p.amountUsdt) : ""}
+          <p class="muted small expire-line">${ICON.clock} Pay within <b id="expire-left">20:00</b></p>
+          <p class="verify-note small" role="status">${esc(p.verifyNote || "")}</p>
+          ${actions(`${p.payUrl ? `<a class="btn btn-primary" href="${esc(p.payUrl)}">Pay now on ${esc(p.method)}</a>` : ""}${p.auto ? '<button class="btn btn-primary" id="verify-btn">I\'ve paid — check now</button>' : ""}`)}`
+        : t.status === "completed" ? `<p>✅ ${money(t.amount)} was added to your balance.</p>${actions('<a class="btn btn-primary" href="index.html#products">Browse products</a>')}`
+        : t.expired ? `<p>⌛ We didn't receive this payment within 20 minutes. Please don't pay for this request now. If you already sent it, contact us on <a href="${waLink(`Top-up ${t.id} expired but I paid`)}" target="_blank" rel="noopener">WhatsApp</a>.</p>${actions(again)}`
+        : `<p>${esc(t.note || "This top-up was not approved.")}</p>${actions(again)}`}
+      </div>`;
+    if (!pending) return;
+    $$("[data-copy]", root).forEach((c) => c.addEventListener("click", () => copyText(c.dataset.copy, c)));
+
+    const check = async () => {
+      const r = await fetch(`/api/wallet/topup/${encodeURIComponent(t.id)}/verify`, { method: "POST" }).catch(() => null);
+      const d = r ? await r.json().catch(() => ({})) : { error: "No connection. Please try again." };
+      if (r && r.ok && d.status && d.status !== "pending") { render(d); loadWallet(); return; }
+      return (r && r.ok ? d.payment && d.payment.verifyNote : d.error) || "Not found yet.";
+    };
+    const vb = $("#verify-btn");
+    if (vb) vb.addEventListener("click", async () => {
+      vb.disabled = true; vb.textContent = "Checking…";
+      const note = await check();
+      if (!note) return; // finished: the page was redrawn
+      $(".verify-note", root).textContent = note;
+      vb.disabled = false; vb.textContent = "I've paid — check now";
+    });
+    if (p.auto) poll = setInterval(() => { if (!document.hidden) check(); }, 20_000);
+    if (p.matchByAmount) exactAmountNotice(t.id, p.method, p.amountUsdt);
+
+    const end = Date.parse(t.createdAt) + 20 * 60_000, left = $("#expire-left");
+    const tick = () => {
+      const s = Math.max(0, Math.round((end - Date.now()) / 1000));
+      left.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+      if (s === 0) clearInterval(timer); // the 20 s check picks up the final status
+    };
+    timer = setInterval(tick, 1000);
+    tick();
+  };
+  render((await loadWallet()).topups.find((x) => x.id === id));
 }
 
 /* ---------- Page: Profile of a member whose reseller application isn't approved (yet) ---------- */
@@ -2349,7 +2406,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   updateCartBadge();
   initMotion();
   const page = document.body.dataset.page;
-  ({ home: initHome, product: initProduct, cart: initCart, reseller: initReseller, landing: initLanding, order: initOrder, admin: initAdmin, login: initLogin, account: initAccount })[page]?.();
+  ({ home: initHome, product: initProduct, cart: initCart, reseller: initReseller, landing: initLanding, order: initOrder, topup: initTopup, admin: initAdmin, login: initLogin, account: initAccount })[page]?.();
 });
 window.addEventListener("storage", updateCartBadge);
 

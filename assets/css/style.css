@@ -799,6 +799,10 @@ input[type="file"] { padding: 9px; background: var(--bg-soft); cursor: pointer; 
 .badge-n { background: var(--red); color: #fff; border-radius: 99px; font-size: 11px; padding: 1px 7px; margin-left: 4px; }
 .tu-actions { white-space: nowrap; }
 .tu-actions .btn { padding: 7px 11px; font-size: 13px; }
+@media (max-width: 640px) {
+  .cart-line.topup-line { grid-template-columns: 1fr auto; }
+  .topup-line .tu-actions { grid-column: 1 / -1; grid-row: auto; justify-self: start; }
+}
 .stock-grid { display: grid; grid-template-columns: 380px 1fr; gap: 20px; align-items: start; }
 .stock-grid > *, .acc-form label { min-width: 0; }
 .acc-form select { max-width: 100%; text-overflow: ellipsis; }
